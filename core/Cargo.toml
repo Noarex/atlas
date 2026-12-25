@@ -1,0 +1,25 @@
+[package]
+name = "atlas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A read-only progress map for a folder of markdown notes"
+
+[lib]
+name = "atlas_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlas"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.8"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tiny_http = "0.12"
+notify = "8"
+fancy-regex = "0.14"
+glob = "0.3"

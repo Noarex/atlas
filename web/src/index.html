@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atlas</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <span class="brand">◆ <b>atlas</b></span>
+  <nav id="tabs">
+    <a data-view="home"><kbd>1</kbd>home</a>
+    <a data-view="tree"><kbd>2</kbd>tree</a>
+    <a data-view="road"><kbd>3</kbd>road</a>
+    <a data-view="progress"><kbd>4</kbd>progress</a>
+  </nav>
+  <span class="spacer"></span>
+  <span id="clock" class="muted"></span>
+</header>
+<main id="view"></main>
+<footer id="status">
+  <span id="sync" class="muted">loading…</span>
+  <span class="spacer"></span>
+  <span class="muted keys"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> move · <kbd>⏎</kbd> open · <kbd>esc</kbd> back · <kbd>o</kbd> obsidian</span>
+</footer>
+<div id="search" hidden>
+  <input id="q" placeholder="jump to… (title, topic, note)" autocomplete="off" spellcheck="false">
+  <ul id="hits"></ul>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

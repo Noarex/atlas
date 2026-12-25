@@ -1,0 +1,230 @@
+# Example config: run from the repository root with
+#   ATLAS_NOW=2027-01-04T15:00 cargo run --release -- serve --config example/atlas.toml
+title = "Atlas (example)"
+vault = "vault"                 # relative to this file
+obsidian_vault = "vault"
+private = []                    # folders Atlas must never read
+
+[server]
+hosts = ["127.0.0.1"]
+port = 8791
+
+[locale]                        # month/day names your notes use (English is the default)
+day_starts_at = 5               # 00:00-04:59 still counts as the previous day
+
+[theme]
+name = "gruvbox"                # gruvbox | slate | nord
+# follow = "~/.config/mytheme/current"   # a file whose first word is a theme name
+
+[daily]
+path = "Daily/{date}.md"
+lookback_days = 28
+
+[[plan]]
+file = "Plan.md"
+section = "Week"
+
+[today]
+counters = ["study-blocks"]
+
+[[today.checks]]
+name = "Spanish"
+pattern = '(?i)spanish.*✓'
+
+[[today.checks]]
+name = "Reading"
+pattern = '(?i)reading.*✓'
+
+[[today.checks]]
+name = "Stretching"
+pattern = '(?i)stretch.*✓'
+
+[[road.source]]
+file = "Courses/Exams.md"
+section = "Finals"
+date_col = 0
+label_col = 1
+prefix = "Final "
+label_split = '\s+·'
+group = "final"
+
+[[road.source]]
+file = "Goals.md"
+section = "Thresholds"
+date_col = 1
+label_col = 0
+group = "goal"
+
+[[road.source]]
+file = "Plan.md"
+section = "Dates"
+label_split = '\s+\('
+group = "plan"
+
+[[road.milestone]]
+date = "2027-07-01"
+label = "Weight ≤ 75 kg"
+note = "Health/Weight.md"
+group = "goal"
+
+# ------------------------------------------------------------------ tree
+[[node]]
+id = "life"
+title = "Big goal"
+note = "Goals.md"
+
+[[node]]
+id = "courses"
+parent = "life"
+title = "Courses"
+keywords = ["block"]
+
+[[node]]
+id = "study-blocks"
+parent = "courses"
+title = "Study blocks"
+note = "Courses/Exams.md"
+[node.metric]
+kind = "counter"
+file = "Courses/Exams.md"
+pattern = 'W(?P<week>\d{2}): (?P<value>\d+)/(?P<target>\d+)'
+order = ["week", "value"]
+unit = "blocks"
+label = "this week"
+
+[[node]]
+id = "calculus"
+parent = "courses"
+title = "Calculus"
+note = "Courses/Calculus/Calculus.md"
+keywords = ["Calculus"]
+[node.metric]
+kind = "countdown"
+file = "Courses/Exams.md"
+section = "Finals"
+pattern = '^\|\s*(?P<date>[^|]+?)\s*\|\s*\**Calculus'
+label = "final"
+
+[[node]]
+id = "calculus-topics"
+parent = "calculus"
+title = "Topics (spaced review)"
+note = "Courses/Exams.md"
+[node.children]
+kind = "list"
+file = "Courses/Exams.md"
+section = "Review queue"
+pattern = '^- Calculus · (?P<title>.+?) \((?P<first>[^)]*)\).*?stage (?P<stage>\d)(?: → (?P<next>\d{4}-\d\d-\d\d))?'
+stage_max = 4
+done = '✓ done'
+
+[[node]]
+id = "calculus-notes"
+parent = "calculus"
+title = "Notes"
+note = "Courses/Calculus/Calculus.md"
+[node.children]
+kind = "files"
+glob = "Courses/Calculus/*.md"
+exclude = '/Calculus\.md$'
+
+[[node]]
+id = "physics"
+parent = "courses"
+title = "Physics"
+note = "Courses/Physics/Physics.md"
+keywords = ["Physics"]
+[node.metric]
+kind = "countdown"
+file = "Courses/Exams.md"
+section = "Finals"
+pattern = '^\|\s*(?P<date>[^|]+?)\s*\|\s*\**Physics'
+label = "final"
+
+[[node]]
+id = "physics-topics"
+parent = "physics"
+title = "Topics (spaced review)"
+note = "Courses/Exams.md"
+[node.children]
+kind = "list"
+file = "Courses/Exams.md"
+section = "Review queue"
+pattern = '^- Physics · (?P<title>.+?) \((?P<first>[^)]*)\).*?stage (?P<stage>\d)(?: → (?P<next>\d{4}-\d\d-\d\d))?'
+stage_max = 4
+done = '✓ done'
+
+[[node]]
+id = "code"
+parent = "life"
+title = "Code"
+note = "Code/Roadmap.md"
+keywords = ["python", "git"]
+[node.metric]
+kind = "checklist"
+file = "Code/Roadmap.md"
+unit = "steps"
+[node.children]
+kind = "checklist"
+file = "Code/Roadmap.md"
+
+[[node]]
+id = "spanish"
+parent = "life"
+title = "Spanish"
+note = "Languages/Spanish.md"
+keywords = ["Spanish"]
+[node.metric]
+kind = "table"
+file = "Languages/Spanish.md"
+value_col = 2
+pattern = '\(%(?P<value>\d+)\)'
+target = 90
+unit = "%"
+label = "last round"
+[node.children]
+kind = "table"
+file = "Languages/Spanish.md"
+title_col = 1
+detail_col = 2
+
+[[node]]
+id = "health"
+parent = "life"
+title = "Health"
+
+[[node]]
+id = "weight"
+parent = "health"
+title = "Weight"
+note = "Health/Weight.md"
+keywords = ["weigh"]
+[node.metric]
+kind = "range"
+file = "Health/Weight.md"
+pattern = 'Weigh-in, (?P<date>\d+ \w+ \d{4}): (?P<value>\d+(?:\.\d+)?) kg'
+start = 82.0
+target = 75
+unit = "kg"
+
+[[node]]
+id = "stretching"
+parent = "health"
+title = "Stretching"
+keywords = ["stretch"]
+[node.metric]
+kind = "latest"
+pattern = '(?i)stretching ✓.*'
+label = "last done"
+
+[[node]]
+id = "books"
+parent = "life"
+title = "Books"
+note = "Goals.md"
+keywords = ["reading"]
+[node.metric]
+kind = "counter"
+file = "Goals.md"
+pattern = 'Books counter: (?P<value>\d+)/(?P<target>\d+)'
+unit = "books"

@@ -1,0 +1,68 @@
+// Small helpers shared by the views: escaping, inline markdown, bars, dates.
+
+export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export const $ = <T extends Element = HTMLElement>(q: string, el: ParentNode = document) => el.querySelector<T>(q as string) as T | null;
+export const $$ = <T extends Element = HTMLElement>(q: string, el: ParentNode = document) => [...el.querySelectorAll<T>(q)];
+
+const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+export function esc(s: unknown): string {
+  return String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
+}
+
+/** Inline markdown → HTML (wikilinks become clickable, links open outside). */
+export function inline(s: string): string {
+  let h = esc(s);
+  h = h.replace(/!\[\[([^\]]+)\]\]/g, '<span class="muted">[image: $1]</span>');
+  h = h.replace(/\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/g,
+    (_m, t: string, _a: string, l: string) => `<a class="wiki" data-wiki="${esc(t.trim())}">${l || t}</a>`);
+  h = h.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  h = h.replace(/`([^`]+)`/g, "<code>$1</code>");
+  h = h.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  h = h.replace(/(^|[^\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/g, "$1<em>$2</em>");
+  h = h.replace(/~~(.+?)~~/g, "<s>$1</s>");
+  return h.replace(/\*\*/g, "");
+}
+
+/** Fullness colour: red < 25% < orange < 50% < yellow < 75% < green. */
+export function color(p: number | null | undefined): string {
+  if (p == null) return "var(--muted)";
+  if (p < 0.25) return "var(--red)";
+  if (p < 0.5) return "var(--orange)";
+  if (p < 0.75) return "var(--yellow)";
+  return "var(--green)";
+}
+
+export function bar(p: number | null | undefined, w = 10): string {
+  if (p == null) return `<span class="bar"><span class="e">${"·".repeat(w)}</span></span>`;
+  const f = Math.round(p * w);
+  return `<span class="bar" style="--c:${color(p)}"><span class="f">${"█".repeat(f)}</span><span class="e">${"░".repeat(w - f)}</span></span>`;
+}
+
+export function pct(p: number | null | undefined): string {
+  return `<span class="pct" style="--c:${color(p)}">${p == null ? "–" : Math.round(p * 100) + "%"}</span>`;
+}
+
+export function parseISO(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+export function dlabel(s: string | null | undefined, year = false): string {
+  if (!s || !/^\d{4}-\d\d-\d\d$/.test(s)) return esc(s ?? "");
+  const d = parseISO(s);
+  return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}${year ? " " + d.getFullYear() : ""}`;
+}
+
+export function rel(days: number): string {
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  if (days === -1) return "yesterday";
+  return days > 0 ? `in ${days}d` : `${-days}d ago`;
+}
+
+/** Accent- and case-insensitive text for search. */
+export function norm(s: string): string {
+  return s.toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i");
+}

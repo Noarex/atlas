@@ -1,0 +1,70 @@
+// Enough markdown for reading notes: headings, lists, tasks, tables,
+// quotes, code, frontmatter. Everything is escaped before formatting.
+import { esc, inline } from "./util";
+
+const LIST = /^\s*[-*+]\s+|^\s*\d+\.\s+/;
+
+export function renderMd(src: string): string {
+  let fm = "";
+  if (src.startsWith("---")) {
+    const end = src.indexOf("\n---", 3);
+    if (end > 0) { fm = src.slice(3, end).trim(); src = src.slice(end + 4); }
+  }
+  src = src.replace(/<!--[\s\S]*?-->/g, "");
+  const lines = src.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) {
+      const buf: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      out.push(`<pre>${esc(buf.join("\n"))}</pre>`);
+      continue;
+    }
+    const h = l.match(/^(#{1,6})\s+(.*)/);
+    if (h) {
+      const k = Math.min(4, h[1].length);
+      out.push(`<h${k}>${inline(h[2])}</h${k}>`);
+      i++;
+      continue;
+    }
+    if (/^\s*\|/.test(l)) {
+      const rows: string[] = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r: string) => r.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|(?![^[]*\]\])/).map(c => c.trim());
+      const body = rows.filter(r => !/^\s*\|?\s*:?-{3,}/.test(r));
+      out.push(`<table>${body.map((r, j) => `<tr>${cells(r).map(c => j === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table>`);
+      continue;
+    }
+    if (LIST.test(l)) {
+      const items: { ind: number; task: string | null; text: string }[] = [];
+      while (i < lines.length && (LIST.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+        const x = lines[i++];
+        const t = x.match(/^(\s*)(?:[-*+]|\d+\.)\s+(?:\[([ xX])\]\s+)?(.*)$/);
+        if (t) items.push({ ind: t[1].length, task: t[2] ?? null, text: t[3] });
+        else items[items.length - 1].text += " " + x.trim();
+      }
+      out.push(`<ul>${items.map(it => {
+        const box = it.task == null ? "" : `<span class="${it.task === " " ? "muted" : "ok"}">[${it.task === " " ? " " : "x"}]</span> `;
+        return `<li class="${it.task != null ? "task" : ""}" style="margin-left:${it.ind}ch">${box}${inline(it.text)}</li>`;
+      }).join("")}</ul>`);
+      continue;
+    }
+    if (/^>\s?/.test(l)) {
+      const buf: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+      out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`);
+      continue;
+    }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (!l.trim()) { i++; continue; }
+    const buf: string[] = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*```|\s*\||\s*[-*+]\s|>)/.test(lines[i])) buf.push(lines[i++]);
+    if (!buf.length) buf.push(lines[i++]);
+    out.push(`<p>${inline(buf.join(" "))}</p>`);
+  }
+  return (fm ? `<div class="fm">${esc(fm).replace(/\n/g, " · ")}</div>` : "") + out.join("\n");
+}

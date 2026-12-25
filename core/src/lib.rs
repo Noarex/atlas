@@ -1,0 +1,26 @@
+//! Atlas: a read-only progress map built from a folder of markdown notes.
+
+pub mod config;
+pub mod dates;
+pub mod md;
+pub mod model;
+pub mod server;
+pub mod spec;
+pub mod theme;
+
+use serde_json::Value;
+
+/// Build the full picture for `now`, including the theme.
+pub fn snapshot(cfg: &Value, now: chrono::NaiveDateTime) -> Value {
+    let mut data = model::build(cfg, now);
+    data["theme"] = theme::load(cfg);
+    data
+}
+
+/// Current local time. `ATLAS_NOW=2027-01-04T10:00` pins it (demos, tests).
+pub fn now() -> chrono::NaiveDateTime {
+    std::env::var("ATLAS_NOW")
+        .ok()
+        .and_then(|v| chrono::NaiveDateTime::parse_from_str(&v, "%Y-%m-%dT%H:%M").ok())
+        .unwrap_or_else(|| chrono::Local::now().naive_local())
+}
