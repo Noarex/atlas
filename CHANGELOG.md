@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- The tree starts folded: only the top areas show until you open them.
+- Progress: clicking a card opens its details beside the cards (metric, next dates,
+  parts, log) instead of jumping to the tree; "show in tree" is one click away.
+- Today's plan follows the clock: an open item with a leading time ("08:30 …") or a
+  deadline ("until 10:59") is marked "time passed" / "deadline passed", or "in 25 min"
+  when it is close. If the day's log mentions the item's code (GEO101 …) near that time
+  it says "in log 08:28". The view redraws every minute.
+- A tick after the task text ("call the doctor ✓ (report taken)") now counts as done.
+- Counter metrics: `target_pattern` reads the target from the note.
+- Any metric: `[node.metric.context]` shows a second metric under the value.
+
 ## 0.2.0 (2026-12-26)
 
 - Config panel (`c`): where the config file is, the Atlas version, and every problem. A config edit that does not parse is now shown there and in the status line (the last good config stays in use); before, it was only printed to the terminal.

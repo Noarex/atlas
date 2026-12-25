@@ -59,9 +59,13 @@ main#view { overflow: auto; padding: 14px; min-height: 0; }
 .check.done .box { color: var(--green); }
 .check .t { color: var(--muted); font-size: 11px; margin-left: 4px; }
 ul.plain { list-style: none; margin: 0; padding: 0; }
-ul.plan li { display: grid; grid-template-columns: 3.2ch 1fr; padding: 2px 0; }
+ul.plan li { display: grid; grid-template-columns: 3.2ch 1fr auto; padding: 2px 0; }
 ul.plan li .box { color: var(--muted); }
 ul.plan li.done .box { color: var(--green); }
+ul.plan li.past .txt { color: var(--muted); }
+ul.plan li.past .box { color: var(--orange); }
+ul.plan .tag { flex: none; margin-left: 8px; font-size: 11px; border: 1px solid currentColor; padding: 0 4px; height: fit-content; }
+.tag.accent { color: var(--accent); }
 ul.plan li.done .txt { color: var(--subtext); }
 ul.plan li.dropped .txt { color: var(--muted); text-decoration: line-through; }
 ul.log li { display: grid; grid-template-columns: 6ch 1fr; padding: 1px 0; }
@@ -142,6 +146,9 @@ table.list tr.nextup td { background: color-mix(in srgb, var(--accent) 10%, tran
 
 /* progress */
 .cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.prog-wrap.has-sel { display: grid; grid-template-columns: 1fr minmax(380px, 44%); gap: 14px; height: 100%; }
+.prog-wrap.has-sel .cards { overflow: auto; align-content: start; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.card.sel { border-color: var(--accent); }
 .card { cursor: pointer; }
 .card:hover { border-color: var(--accent); }
 .card .path { color: var(--muted); font-size: 11px; }

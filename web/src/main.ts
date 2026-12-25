@@ -1,6 +1,6 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
-import type { Data, Metric, Milestone, Node, PlanEntry } from "./types";
+import type { Data, Metric, Milestone, Node, PlanEntry, Today } from "./types";
 import { $, $$, DAYS, MONTHS, bar, color, dlabel, esc, inline, norm, parseISO, pct, rel } from "./util";
 
 type View = "home" | "tree" | "road" | "progress";
@@ -11,6 +11,7 @@ const S = {
   data: null as Data | null,
   view: "home" as View,
   sel: "",
+  psel: "",                        // card picked in the progress view
   tab: "overview" as Tab,
   notePath: "" as string,          // a linked note opened from inside another note
   open: new Set<string>(),
@@ -74,7 +75,7 @@ async function load(tag: string, wait: number): Promise<void> {
   applyTheme();
   clock();
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
-  if (first && D().root) { S.open.add(D().root!); N(D().root!).children.forEach(c => S.open.add(c)); }
+  if (first && D().root) S.open.add(D().root!);
   if (first) route(); else render(true);
   if (first && location.search.includes("bench")) bench();
 }
@@ -119,16 +120,25 @@ function syncLine(): void {
   el.innerHTML = `<span class="ok">●</span> live · checked ${ago < 3 ? "just now" : ago + "s ago"} · theme ${esc(D().theme.name)}${probs}`;
 }
 
+function now(): Date {
+  try { if (D().pinned) return new Date(D().generated); } catch { /* no data yet */ }
+  return new Date();
+}
+
+let lastMinute = "";
 function clock(): void {
-  let d = new Date();
-  try { if (D().pinned) d = new Date(D().generated); } catch { /* no data yet */ }
+  const d = now();
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   $("#clock")!.textContent = `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} · ${hm}`;
+  // Plan items change state as their time passes: redraw the home view once a minute.
+  if (hm !== lastMinute) { const first = !lastMinute; lastMinute = hm; if (!first && S.data && S.view === "home") render(true); }
 }
 
 // ------------------------------------------------------------ routing
 function go(view: View, sel?: string, tab: Tab = "overview"): void {
-  const h = view === "tree" ? `#tree/${encodeURIComponent(sel ?? S.sel)}${tab === "note" ? ":note" : ""}` : `#${view}`;
+  const id = view === "progress" ? (sel ?? "") : (sel ?? S.sel);
+  const withSel = view === "tree" || (view === "progress" && id);
+  const h = withSel ? `#${view}/${encodeURIComponent(id)}${tab === "note" ? ":note" : ""}` : `#${view}`;
   if (location.hash !== h) location.hash = h; else route();
 }
 
@@ -137,12 +147,14 @@ function route(): void {
   const h = decodeURIComponent(location.hash.slice(1)) || "home";
   const [view, ...rest] = h.split("/");
   S.view = (VIEWS as string[]).includes(view) ? (view as View) : "home";
-  if (S.view === "tree" && rest.length) {
+  if (S.view === "progress") S.psel = "";
+  if ((S.view === "tree" || S.view === "progress") && rest.length) {
     const [id, tab] = rest.join("/").split(":");
     if (D().nodes[id]) {
-      if (id !== S.sel) S.notePath = "";
-      S.sel = id;
-      ancestors(id).forEach(a => S.open.add(a.id));
+      const cur = S.view === "tree" ? S.sel : S.psel;
+      if (id !== cur) S.notePath = "";
+      if (S.view === "tree") { S.sel = id; ancestors(id).forEach(a => S.open.add(a.id)); }
+      else S.psel = id;
     }
     S.tab = tab === "note" ? "note" : "overview";
     if (S.tab === "overview") S.notePath = "";
@@ -160,7 +172,7 @@ function render(keepScroll = false): void {
   const html = { home, tree, road, progress }[S.view]();
   $("#view")!.innerHTML = html;
   if (scroll) panes().forEach((e, i) => (e.scrollTop = scroll[i] ?? 0));
-  if (S.view === "tree") afterTree(!keepScroll);
+  if (S.view === "tree" || S.view === "progress") afterTree(!keepScroll && S.view === "tree");
   if (S.view === "road" || S.view === "home") drawRoads();
 }
 
@@ -181,7 +193,7 @@ function home(): string {
     return `<div class="counter" style="--c:${color(c.pct)}"><span class="big">${big}</span>
       ${bar(c.pct, 16)} <a data-node="${esc(c.id)}">${esc(c.title)}</a> <span class="muted">${esc(m?.context ?? "")}</span></div>`;
   }).join("");
-  const plan = t.plan.length ? `<ul class="plain plan">${t.plan.map(planItem).join("")}</ul>` : '<div class="nodata">no plan row for today</div>';
+  const plan = t.plan.length ? `<ul class="plain plan">${t.plan.map(p => planItem(p, t)).join("")}</ul>` : '<div class="nodata">no plan row for today</div>';
   const up = t.upcoming.length
     ? `<ul class="plain next">${t.upcoming.map(u => `<li><span class="d">${dlabel(u.date)}</span><span class="clamp">${inline(u.text)}</span></li>`).join("")}</ul>`
     : '<div class="nodata">nothing planned</div>';
@@ -208,10 +220,40 @@ function home(): string {
     </div></div>`;
 }
 
-function planItem(p: PlanEntry): string {
+// A leading time ("08:30 …", "08:30–10:00 …") or deadline ("until 10:59", "10:59'a kadar")
+// lets an open item show that its moment has passed or is close.
+const AT = /^\s*(?:\*\*)?(\d{1,2})[:.](\d{2})(?:\s*[–-]\s*(\d{1,2})[:.](\d{2}))?/;
+const UNTIL = /^\s*(?:until|by|before)\s+(\d{1,2})[:.](\d{2})|^\s*(?:\*\*)?(\d{1,2})[:.](\d{2})\S*\s+(?:kadar|until|bis)\b/i;
+const CODE = /(?<![\p{L}\d])\p{Lu}{2,}\d{2,}(?![\p{L}\d])/gu;
+
+function planState(p: PlanEntry, t: Today): { cls: string; tag: string } {
+  if (p.done || p.dropped) return { cls: "", tag: "" };
+  const text = p.text || p.raw;
+  const u = UNTIL.exec(text);
+  const a = u ? null : AT.exec(text);
+  if (!u && !a) return { cls: "", tag: "" };
+  const [h, m] = u ? [u[1] ?? u[3], u[2] ?? u[4]] : [a![3] ?? a![1], a![4] ?? a![2]];
+  const due = new Date(`${t.date}T${h.padStart(2, "0")}:${m}`);
+  const mins = Math.round((due.getTime() - now().getTime()) / 60000);
+  if (Number.isNaN(mins)) return { cls: "", tag: "" };
+  // A log line written around that time with the item's code (GEO101 …) is a strong hint
+  // that it happened: show it, the user decides whether to tick it.
+  const codes = text.match(CODE) ?? [];
+  const at = (hm: string) => { const [x, y] = hm.split(":").map(Number); return x * 60 + y; };
+  const dueMin = Number(h) * 60 + Number(m);
+  const hit = codes.length ? t.log.find(l => /^\d{1,2}:\d{2}$/.test(l.time) && at(l.time) - dueMin >= -60
+    && at(l.time) - dueMin <= 240 && codes.some(c => l.text.includes(c))) : undefined;
+  if (hit) return { cls: "logged", tag: `<span class="tag ok" title="${esc(hit.text)}">in log ${esc(hit.time)}</span>` };
+  if (mins < 0) return { cls: "past", tag: `<span class="tag warn">${u ? "deadline passed" : "time passed"}</span>` };
+  if (mins <= 90) return { cls: "soon", tag: `<span class="tag accent">in ${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`}</span>` };
+  return { cls: "", tag: "" };
+}
+
+function planItem(p: PlanEntry, t: Today): string {
   const box = p.done ? "x" : p.dropped ? "~" : " ";
   const text = inline(p.raw || p.text).replace(/^\s*(✓|✅)\s*/, "");
-  return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""}"><span class="box">[${box}]</span><span class="txt clamp">${text}</span></li>`;
+  const st = planState(p, t);
+  return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""} ${st.cls}"><span class="box">[${box}]</span><span class="txt clamp">${text}</span>${st.tag}</li>`;
 }
 
 function miniTree(): string {
@@ -268,7 +310,8 @@ function detail(n: Node | undefined): string {
   const tabs = `<div class="btns">
       <button class="btn ${S.tab === "overview" ? "on" : ""}" data-tab="overview">overview</button>
       ${note ? `<button class="btn ${S.tab === "note" ? "on" : ""}" data-tab="note">source note</button>
-      <a class="btn" href="${obsidian(note)}">open in obsidian ↗</a>` : ""}</div>`;
+      <a class="btn" href="${obsidian(note)}">open in obsidian ↗</a>` : ""}
+      ${S.view === "progress" ? `<a class="btn" data-totree="${esc(n.id)}">show in tree →</a> <a class="btn" data-view="progress">close</a>` : ""}</div>`;
   const state = n.leaf && n.done != null ? (n.done ? ' <span class="ok">done</span>' : ' <span class="warn">open</span>') : "";
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
     <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">average of ${n.children.length} parts</span>` : mtext(m)}${state}</div>
@@ -424,7 +467,8 @@ function drawRoads(): void {
 function progress(): string {
   if (!D().root) return '<div class="nodata">no [[node]] in the config</div>';
   const root = N(D().root!);
-  let html = `<div class="grid cards">`;
+  const sel = S.psel && D().nodes[S.psel] ? S.psel : "";
+  let html = `<div class="prog-wrap ${sel ? "has-sel" : ""}"><div class="grid cards">`;
   for (const aid of root.children) {
     const area = N(aid);
     html += `<div class="area-title">${esc(area.title)} <span class="muted">${area.pct == null ? "no data" : Math.round(area.pct * 100) + "%"}</span></div>`;
@@ -438,6 +482,8 @@ function progress(): string {
     };
     walk(aid);
   }
+  html += "</div>";
+  if (sel) html += `<section class="panel detail">${detail(N(sel))}</section>`;
   return html + "</div>";
 }
 
@@ -445,7 +491,7 @@ function card(n: Node): string {
   const m = n.metric;
   const path = ancestors(n.id).slice(1).map(a => a.title).join(" / ");
   const big = m && !m.error ? esc(m.text ?? "") : n.pct != null ? Math.round(n.pct * 100) + "%" : '<span class="nodata">no data</span>';
-  return `<section class="panel card" data-node="${esc(n.id)}" style="--c:${color(n.pct, n.calm)}">
+  return `<section class="panel card ${n.id === S.psel ? "sel" : ""}" data-node="${esc(n.id)}" style="--c:${color(n.pct, n.calm)}">
     <div class="path">${esc(path)}</div><div><b>${esc(n.title)}</b> ${m?.label ? `<span class="muted">· ${esc(m.label)}</span>` : ""}</div>
     <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}</div>
     ${m?.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}${m?.series ? spark(m) : ""}</section>`;
@@ -472,11 +518,13 @@ function pickHit(id: string | undefined): void {
 
 // ------------------------------------------------------------ events
 document.addEventListener("click", e => {
-  const t = (e.target as Element).closest<HTMLElement>("[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
+  const t = (e.target as Element).closest<HTMLElement>("[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
   if (!t || !S.data) return;
   if (t.matches("#hits li")) return pickHit(t.dataset.id);
+  if (t.dataset.totree) return go("tree", t.dataset.totree);
   if (t.dataset.view) return go(t.dataset.view as View);
-  if (t.dataset.node) return go("tree", t.dataset.node);
+  if (t.dataset.node) return go(S.view === "progress" ? "progress" : "tree", t.dataset.node);
+  if (t.dataset.sel && S.view === "progress") return go("progress", t.dataset.sel, S.tab);
   if (t.dataset.sel) {
     const id = t.dataset.sel;
     if (id === S.sel && N(id).children.length && t.classList.contains("row")) {
@@ -486,7 +534,7 @@ document.addEventListener("click", e => {
     if (N(id).children.length) S.open.add(id);
     return go("tree", id, S.tab);
   }
-  if (t.dataset.tab) { if (t.dataset.tab === "overview") S.notePath = ""; return go("tree", S.sel, t.dataset.tab as Tab); }
+  if (t.dataset.tab) { if (t.dataset.tab === "overview") S.notePath = ""; return S.view === "progress" ? go("progress", S.psel, t.dataset.tab as Tab) : go("tree", S.sel, t.dataset.tab as Tab); }
   if (t.dataset.note) { e.preventDefault(); void openNote(t.dataset.note); return; }
   if (t.dataset.wiki) {
     e.preventDefault();
@@ -525,6 +573,7 @@ document.addEventListener("keydown", e => {
   if (k === "/") { e.preventDefault(); return openSearch(); }
   if (k === "c") return configPanel();
   if (/^[1-4]$/.test(k)) return go(VIEWS[+k - 1]);
+  if (k === "Escape" && S.view === "progress" && S.psel) return go("progress");
   if (k === "Escape") return history.back();
   if (k === "o" && S.view === "tree") { const p = S.notePath || N(S.sel)?.note; if (p) location.href = obsidian(p); return; }
   if (S.view !== "tree") return;

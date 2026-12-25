@@ -234,7 +234,9 @@ pub fn classify(raw: &str) -> (bool, bool) {
     let t = raw.trim().trim_start_matches('*').trim();
     let dropped = md::struck(raw.trim().trim_matches('*').trim());
     let lower = t.to_lowercase();
-    let done = !dropped && (t.starts_with('✓') || t.starts_with('✅') || lower.starts_with("[x]"));
+    // A tick after the task counts too ("call the doctor ✓ (report taken)"); items are
+    // already split on the separator, so the tick belongs to this item.
+    let done = !dropped && (t.contains('✓') || t.contains('✅') || lower.starts_with("[x]"));
     (done, dropped)
 }
 
@@ -309,6 +311,14 @@ pub fn metric(ctx: &Ctx, spec: Option<&Value>) -> Value {
             if spec.get("show_pct") == Some(&Value::Bool(false)) {
                 v["pct"] = Value::Null;
             }
+            // `[node.metric.context]`: a second metric shown as the small line under the value.
+            if let Some(c) = spec.get("context").filter(|c| c.is_object()) {
+                let cm = metric(ctx, Some(c));
+                if let Some(t) = cm["text"].as_str().filter(|t| !t.is_empty()) {
+                    let label = cm["label"].as_str().unwrap_or("");
+                    v["context"] = json!(if label.is_empty() { t.to_string() } else { format!("{label} {t}") });
+                }
+            }
             v
         }
         Ok(None) => Value::Null,
@@ -349,7 +359,7 @@ fn m_counter(ctx: &Ctx, spec: &Value) -> MetricOut {
         }
     };
     let value = m.num("value");
-    let target = m.num("target").filter(|t| *t != 0.0).or(n(spec, "target"));
+    let target = m.num("target").filter(|t| *t != 0.0).or(target_from(ctx, spec)?).or(n(spec, "target"));
     let unit = s(spec, "unit").unwrap_or("");
     let mut text = fmt(value);
     if let Some(t) = target.filter(|t| *t != 0.0) {
@@ -376,6 +386,15 @@ fn m_counter(ctx: &Ctx, spec: &Value) -> MetricOut {
         out["context"] = json!(format!("week {}", m.num("week").unwrap_or(0.0) as i64));
     }
     Ok(Some(out))
+}
+
+/// `target_pattern`: the target is read from the same note (first `value` group), so a
+/// total that the note keeps up to date ("chapters written: 10") moves with it.
+fn target_from(ctx: &Ctx, spec: &Value) -> Result<Option<f64>, String> {
+    let Some(p) = s(spec, "target_pattern") else { return Ok(None) };
+    let rx = ctx.re(&format!("(?m){p}"))?;
+    let Some(body) = ctx.body(spec) else { return Ok(None) };
+    Ok(search(&rx, &body).and_then(|h| h.num("value")).filter(|t| *t != 0.0))
 }
 
 fn m_checklist(ctx: &Ctx, spec: &Value) -> MetricOut {
@@ -923,4 +942,18 @@ pub fn build(cfg: &Value, now: NaiveDateTime) -> Value {
         "vault_name": s(cfg, "obsidian_vault").map(String::from).unwrap_or(vault_name),
         "problems": problems,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify;
+
+    #[test]
+    fn tick_anywhere_in_the_item_means_done() {
+        assert_eq!(classify("✓ call the doctor"), (true, false));
+        assert_eq!(classify("call the doctor ✓ (report taken)"), (true, false));
+        assert_eq!(classify("[x] pack"), (true, false));
+        assert_eq!(classify("call the doctor"), (false, false));
+        assert_eq!(classify("~~call the doctor ✓~~"), (false, true));
+    }
 }

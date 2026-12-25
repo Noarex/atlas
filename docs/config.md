@@ -134,12 +134,14 @@ A node's percent is its own metric's percent, else the average of its children.
 ### `[node.metric]`
 
 Common keys: `kind`, `label` (small text before the value), `unit`, `show_pct = false`
-(show the value without a bar). Most kinds read `file` (+ optional `section`) and a
+(show the value without a bar). A `[node.metric.context]` table holds a second metric of
+any kind whose text is shown as the small line under the value (for example the last quiz
+score under a chapters-passed counter). Most kinds read `file` (+ optional `section`) and a
 `pattern` with named groups.
 
 | kind | reads | example |
 |---|---|---|
-| `counter` | `value` (and `target`) groups; with several matches `pick = "last"` (default), `"first"` or `"max"`, or `order = ["week", "value"]` to take the highest by those groups. A `week` group also draws a weekly history. | `pattern = 'W(?P<week>\d+): (?P<value>\d+)/(?P<target>\d+)'` → `3/8 blocks` |
+| `counter` | `value` (and `target`) groups; with several matches `pick = "last"` (default), `"first"` or `"max"`, or `order = ["week", "value"]` to take the highest by those groups. `target_pattern` reads the target from the same note (its `value` group), so a total kept in the note moves with it. A `week` group also draws a weekly history. | `pattern = 'W(?P<week>\d+): (?P<value>\d+)/(?P<target>\d+)'` → `3/8 blocks` |
 | `checklist` | `- [ ]` / `- [x]` items in `file` (+ `section`), or in every note matching `glob` | `glob = "Projects/**/*.md"` → `12/40 tasks` |
 | `range` | a `value` (and `date`) group; `start` and `target` in the config give the percent | `80.6 kg → 75 kg`, `5.6 kg to go` |
 | `table` | numbers in column `value_col` (default 2) of table `table` (default 0), dates in `date_col`; `pattern` with a `value` group picks the number out of the cell; `target`, `keep` (history length, 30) | `74% (target 90%)` with a sparkline |
