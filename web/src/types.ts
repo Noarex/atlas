@@ -35,6 +35,7 @@ export interface Node {
   next: NextItem[];
   pct: number | null;
   size: number;
+  calm?: boolean;
 }
 
 export interface Check { name: string; done: boolean; time: string | null; text: string | null }

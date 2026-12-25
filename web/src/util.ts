@@ -26,22 +26,23 @@ export function inline(s: string): string {
 }
 
 /** Fullness colour: red < 25% < orange < 50% < yellow < 75% < green. */
-export function color(p: number | null | undefined): string {
+export function color(p: number | null | undefined, calm = false): string {
   if (p == null) return "var(--muted)";
+  if (calm) return "var(--cyan)";   // hobbies: no red, nothing is "late"
   if (p < 0.25) return "var(--red)";
   if (p < 0.5) return "var(--orange)";
   if (p < 0.75) return "var(--yellow)";
   return "var(--green)";
 }
 
-export function bar(p: number | null | undefined, w = 10): string {
+export function bar(p: number | null | undefined, w = 10, calm = false): string {
   if (p == null) return `<span class="bar"><span class="e">${"·".repeat(w)}</span></span>`;
   const f = Math.round(p * w);
-  return `<span class="bar" style="--c:${color(p)}"><span class="f">${"█".repeat(f)}</span><span class="e">${"░".repeat(w - f)}</span></span>`;
+  return `<span class="bar" style="--c:${color(p, calm)}"><span class="f">${"█".repeat(f)}</span><span class="e">${"░".repeat(w - f)}</span></span>`;
 }
 
-export function pct(p: number | null | undefined): string {
-  return `<span class="pct" style="--c:${color(p)}">${p == null ? "–" : Math.round(p * 100) + "%"}</span>`;
+export function pct(p: number | null | undefined, calm = false): string {
+  return `<span class="pct" style="--c:${color(p, calm)}">${p == null ? "–" : Math.round(p * 100) + "%"}</span>`;
 }
 
 export function parseISO(s: string): Date {

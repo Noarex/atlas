@@ -45,6 +45,20 @@ async function load(tag: string, wait: number): Promise<void> {
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
   if (first && D().root) { S.open.add(D().root!); N(D().root!).children.forEach(c => S.open.add(c)); }
   if (first) route(); else render(true);
+  if (first && location.search.includes("bench")) bench();
+}
+
+/** `?bench`: time each view's render and print it to the console (used to check the speed targets). */
+function bench(): void {
+  const out: string[] = [];
+  for (const v of VIEWS) {
+    S.view = v;
+    const t: number[] = [];
+    for (let i = 0; i < 10; i++) { const a = performance.now(); render(); t.push(performance.now() - a); }
+    t.sort((a, b) => a - b);
+    out.push(`${v} median ${t[5].toFixed(1)} ms max ${t[9].toFixed(1)} ms`);
+  }
+  console.log("ATLAS_BENCH " + out.join(" | "));
 }
 
 async function live(): Promise<void> {
@@ -173,7 +187,7 @@ function miniTree(): string {
   const rows: string[] = [];
   const line = (n: Node, lead: string) => rows.push(`<div class="row ${n.leaf ? "leaf" : ""}" data-node="${esc(n.id)}">
       <span class="lead">${lead}</span><span class="title">${esc(n.title)} <span class="mtxt">${n.metric && !n.metric.error ? esc(n.metric.text) : ""}</span></span>
-      <span>${bar(n.pct)} ${pct(n.pct)}</span></div>`);
+      <span>${bar(n.pct, 10, n.calm)} ${pct(n.pct, n.calm)}</span></div>`);
   line(root, "");
   root.children.forEach((c, i) => {
     const last = i === root.children.length - 1;
@@ -207,7 +221,7 @@ function tree(): string {
     const more = has && !S.open.has(r.id) ? `<span class="mtxt">+${n.size - 1}</span>` : "";
     return `<div class="row ${n.leaf ? "leaf" : ""} ${n.leaf && n.done ? "done" : ""} ${r.id === S.sel ? "sel" : ""}" data-sel="${esc(r.id)}">
       <span class="lead">${r.lead}<span class="tog">${tog}</span></span>
-      <span class="title">${esc(n.title)}${mt}${more}</span><span>${bar(n.pct)} ${pct(n.pct)}</span></div>`;
+      <span class="title">${esc(n.title)}${mt}${more}</span><span>${bar(n.pct, 10, n.calm)} ${pct(n.pct, n.calm)}</span></div>`;
   }).join("");
   return `<div class="tree-wrap"><section class="panel tree"><h2>tree <b>${Object.keys(D().nodes).length}</b> nodes<span class="spacer"></span><span>h/l fold · j/k move</span></h2>${rows}</section>
     <section class="panel detail">${detail(N(S.sel))}</section></div>`;
@@ -224,7 +238,7 @@ function detail(n: Node | undefined): string {
       <a class="btn" href="${obsidian(note)}">open in obsidian ↗</a>` : ""}</div>`;
   const state = n.leaf && n.done != null ? (n.done ? ' <span class="ok">done</span>' : ' <span class="warn">open</span>') : "";
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
-    <div class="bigm" style="--c:${color(n.pct)}">${bar(n.pct, 24)} ${pct(n.pct)} &nbsp;${mtext(m)}${state}</div>
+    <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${mtext(m)}${state}</div>
     ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}
     ${m?.series ? spark(m) : ""}${tabs}`;
   if (S.tab === "note" && note) return head + `<div class="note" id="note" data-path="${esc(note)}">loading ${esc(note)}…</div>`;
@@ -233,8 +247,8 @@ function detail(n: Node | undefined): string {
   const isDone = (k: Node) => !!k.leaf && (k.done === true || k.metric?.pct === 1);
   const done = kids.filter(isDone);
   const open = kids.filter(k => !isDone(k));
-  const list = (arr: Node[]) => `<ul class="plain kids">${arr.map(k => `<li data-sel="${esc(k.id)}">${bar(k.pct, 8)}<span class="k">${esc(k.title)}
-      ${k.metric?.text ? `<span class="muted"> · ${esc(k.metric.text)}</span>` : ""}${k.date ? `<span class="muted"> · ${esc(k.date)}</span>` : ""}</span>${pct(k.pct)}</li>`).join("")}</ul>`;
+  const list = (arr: Node[]) => `<ul class="plain kids">${arr.map(k => `<li data-sel="${esc(k.id)}">${bar(k.pct, 8, k.calm)}<span class="k">${esc(k.title)}
+      ${k.metric?.text ? `<span class="muted"> · ${esc(k.metric.text)}</span>` : ""}${k.date ? `<span class="muted"> · ${esc(k.date)}</span>` : ""}</span>${pct(k.pct, k.calm)}</li>`).join("")}</ul>`;
   let body = n.summary ? `<div class="summary">${inline(n.summary)}</div>` : "";
   if (n.details?.length) body += `<div class="section-title">record</div><ul class="plain det">${n.details.map(d => `<li>${inline(d)}</li>`).join("")}</ul>`;
   body += `<div class="section-title">next</div>` + (n.next.length
@@ -398,9 +412,9 @@ function card(n: Node): string {
   const m = n.metric;
   const path = ancestors(n.id).slice(1).map(a => a.title).join(" / ");
   const big = m && !m.error ? esc(m.text ?? "") : n.pct != null ? Math.round(n.pct * 100) + "%" : '<span class="nodata">no data</span>';
-  return `<section class="panel card" data-node="${esc(n.id)}" style="--c:${color(n.pct)}">
+  return `<section class="panel card" data-node="${esc(n.id)}" style="--c:${color(n.pct, n.calm)}">
     <div class="path">${esc(path)}</div><div><b>${esc(n.title)}</b> ${m?.label ? `<span class="muted">· ${esc(m.label)}</span>` : ""}</div>
-    <div class="big">${big}</div><div>${bar(n.pct, 28)} ${pct(n.pct)}</div>
+    <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}</div>
     ${m?.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}${m?.series ? spark(m) : ""}</section>`;
 }
 

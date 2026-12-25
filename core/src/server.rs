@@ -126,26 +126,37 @@ fn watch(shared: Arc<Shared>) {
                 None
             }
         };
-        let mut events: Vec<notify::Event> = first.into_iter().flatten().collect();
+        let timed_out = first.is_none();
+        // Only writes count. Reading notes raises open/close events, and the rebuild itself
+        // reads every note: reacting to those would rebuild forever.
+        let is_write = |e: &notify::Event| !matches!(e.kind, notify::EventKind::Access(_));
+        let mut events: Vec<notify::Event> = first.into_iter().flatten().filter(is_write).collect();
         if !events.is_empty() {
             // let a burst of writes (git pull, sync) settle
             let until = Instant::now() + Duration::from_millis(300);
             while let Some(left) = until.checked_duration_since(Instant::now()) {
                 match rx.recv_timeout(left) {
-                    Ok(Ok(ev)) => events.push(ev),
-                    Ok(Err(_)) => {}
+                    Ok(Ok(ev)) if is_write(&ev) => events.push(ev),
+                    Ok(_) => {}
                     Err(_) => break,
                 }
             }
         }
+        let private: Vec<String> = {
+            let cfg = shared.cfg.read().unwrap();
+            crate::spec::list(&cfg, "private").into_iter().filter_map(|v| v.as_str().map(String::from)).collect()
+        };
         let paths: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
         let config_changed = paths.iter().any(|p| **p == shared.cfg_path);
-        let relevant = events.is_empty()
+        let relevant = timed_out
             || config_changed
             || paths.iter().any(|p| {
                 Some(*p) == theme.as_ref()
                     || p.strip_prefix(&vault).is_ok_and(|rel| {
+                        let r = rel.to_string_lossy();
                         !rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+                            && !private.iter().any(|pr| r.starts_with(pr.as_str()))
+                            && (r.ends_with(".md") || p.is_dir() || !p.exists())
                     })
             });
         if config_changed {

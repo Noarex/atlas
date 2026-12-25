@@ -664,18 +664,25 @@ fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Res
     Ok(())
 }
 
-fn rollup(nodes: &mut Obj, id: &str) -> (Option<f64>, u64) {
+/// Percent and size bottom-up. A `calm` node (a hobby, say) and everything under it is
+/// shown in a neutral colour and does not pull its parent's percent down.
+fn rollup(nodes: &mut Obj, id: &str, calm_in: bool) -> (Option<f64>, u64) {
+    let calm = calm_in || nodes[id].get("calm").and_then(Value::as_bool).unwrap_or(false);
     let kids: Vec<String> = nodes[id]["children"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
     let (mut known, mut size) = (vec![], 1u64);
     for k in kids {
-        let (p, sz) = rollup(nodes, &k);
-        known.extend(p);
+        let own_calm = nodes[&k].get("calm").and_then(Value::as_bool).unwrap_or(false);
+        let (p, sz) = rollup(nodes, &k, calm);
+        if calm || !own_calm {
+            known.extend(p);
+        }
         size += sz;
     }
     let node = nodes[id].as_object_mut().unwrap();
+    node.insert("calm".into(), json!(calm));
     let mut own = node.get("metric").and_then(|m| m.get("pct")).and_then(Value::as_f64);
     if own.is_none() && node.get("leaf") == Some(&Value::Bool(true)) {
         own = node.get("done").and_then(Value::as_bool).map(|d| if d { 1.0 } else { 0.0 });
@@ -739,6 +746,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         let id = tree.add(parent.as_deref(), obj(json!({
             "id": s(spec, "id"), "title": title, "note": s(spec, "note"), "summary": s(spec, "summary"),
             "keywords": spec.get("keywords").cloned().unwrap_or(json!([])), "icon": s(spec, "icon"),
+            "calm": spec.get("calm").and_then(Value::as_bool).unwrap_or(false),
         })));
         let m = metric(ctx, spec.get("metric"));
         if let Some(e) = m.get("error").and_then(Value::as_str) {
@@ -767,7 +775,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         attach_log(ctx, node);
     }
     if let Some(r) = &root {
-        rollup(&mut tree.nodes, r);
+        rollup(&mut tree.nodes, &r, false);
     }
     (tree.nodes, root, problems)
 }
