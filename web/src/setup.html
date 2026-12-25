@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atlas · setup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="setup">
+<header id="top"><span class="brand">◆ <b>atlas</b></span><span class="spacer"></span><span class="muted">first start</span></header>
+<main class="setup-main">
+  <section class="panel">
+    <h2>where are your notes?</h2>
+    <p>Atlas reads a folder of markdown notes (an Obsidian vault, say) and draws a live map of it.
+       It never writes to your notes. Pick the folder and Atlas writes a starter config you can grow later.</p>
+    <div id="err" class="bad" hidden></div>
+    <h2 class="sub">obsidian vaults on this computer</h2>
+    <ul id="vaults" class="plain picks"><li class="muted">looking…</li></ul>
+    <p><button id="other">choose another folder…</button></p>
+    <p class="muted">config file: <span id="cfg">…</span></p>
+  </section>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Build and install on Arch Linux:  makepkg -si
+pkgname=atlas-notes
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A read-only progress map for a folder of markdown notes (Obsidian vaults too)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Noarex/atlas"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3')
+makedepends=('cargo' 'npm')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "atlas-$pkgver"
+  npm --prefix web ci
+  npm --prefix web run build
+  cargo build --release --locked
+}
+
+check() {
+  cd "atlas-$pkgver"
+  cargo test --release --locked -p atlas
+}
+
+package() {
+  cd "atlas-$pkgver"
+  install -Dm755 target/release/atlas "$pkgdir/usr/bin/atlas"
+  install -Dm755 target/release/atlas-app "$pkgdir/usr/bin/atlas-app"
+  install -Dm644 packaging/atlas.desktop "$pkgdir/usr/share/applications/atlas.desktop"
+  install -Dm644 packaging/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/atlas.svg"
+  install -Dm644 app/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/atlas.png"
+  install -Dm644 packaging/atlas.service "$pkgdir/usr/lib/systemd/user/atlas.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

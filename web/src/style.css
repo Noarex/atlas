@@ -173,3 +173,13 @@ table.list tr.nextup td { background: color-mix(in srgb, var(--accent) 10%, tran
   #tabs a kbd, footer .keys { display: none; }
   .tree-wrap { height: auto; }
 }
+
+/* first-start setup (desktop app) */
+.setup-main { max-width: 760px; margin: 40px auto; padding: 0 16px; }
+.setup h2.sub { margin-top: 14px; }
+.setup p { margin: 10px 0; }
+.setup button.pick { display: block; width: 100%; text-align: left; color: var(--text); background: none; padding: 6px 8px; border: 1px solid var(--overlay); margin: 6px 0; }
+.setup button.pick:hover, .setup button.pick:focus { border-color: var(--accent); background: var(--surface); outline: none; }
+.setup button { font: inherit; color: var(--bg); background: var(--accent); border: 0; border-radius: 0; padding: 5px 12px; cursor: pointer; }
+.setup #err { white-space: pre-wrap; border: 1px solid currentColor; padding: 8px; margin: 10px 0; }
+body.busy { cursor: progress; }

@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 atlas_core = { package = "atlas", path = "../core" }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

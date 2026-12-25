@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Atlas
+GenericName=Notes progress map
+Comment=A read-only progress map for your markdown notes
+Exec=atlas-app
+Icon=atlas
+Terminal=false
+Categories=Office;Utility;
+Keywords=obsidian;markdown;notes;progress;goals;
+StartupWMClass=atlas-app

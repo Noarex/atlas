@@ -1,0 +1,11 @@
+{
+  "name": "atlas",
+  "private": true,
+  "scripts": {
+    "web": "npm --prefix web ci && npm --prefix web run build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

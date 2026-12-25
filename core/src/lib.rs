@@ -1,7 +1,9 @@
 //! Atlas: a read-only progress map built from a folder of markdown notes.
 
+pub mod cli;
 pub mod config;
 pub mod dates;
+pub mod init;
 pub mod md;
 pub mod model;
 pub mod server;
@@ -14,6 +16,8 @@ use serde_json::Value;
 pub fn snapshot(cfg: &Value, now: chrono::NaiveDateTime) -> Value {
     let mut data = model::build(cfg, now);
     data["theme"] = theme::load(cfg);
+    data["pinned"] = Value::Bool(std::env::var_os("ATLAS_NOW").is_some());
+    data["version"] = Value::String(env!("CARGO_PKG_VERSION").into());
     data
 }
 

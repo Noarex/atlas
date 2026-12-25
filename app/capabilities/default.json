@@ -1,1 +1,7 @@
-{"identifier":"default","windows":["main"],"permissions":[]}
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Only the bundled first-start page gets these; the map itself (served over http) has no IPC access.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

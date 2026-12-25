@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/main.ts --bundle --minify --target=es2022 --outfile=dist/app.js && cp src/index.html src/style.css dist/",
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --minify --target=es2022 --outfile=dist/app.js && esbuild src/setup.ts --bundle --minify --target=es2022 --outfile=dist/setup.js && cp src/index.html src/setup.html src/style.css dist/",
     "watch": "esbuild src/main.ts --bundle --target=es2022 --outfile=dist/app.js --watch"
   },
   "devDependencies": {

@@ -1,0 +1,14 @@
+# Keeps the Atlas server running for your user, so the map is also reachable
+# from a browser or a phone while the window is closed:
+#   systemctl --user enable --now atlas
+[Unit]
+Description=Atlas: progress map of your notes
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/atlas serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

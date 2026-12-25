@@ -1,12 +1,28 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Atlas",
-  "version": "0.1.0",
-  "identifier": "dev.atlas.desktop",
-  "build": { "frontendDist": "../web/dist" },
+  "mainBinaryName": "atlas-app",
+  "identifier": "io.github.noarex.atlas",
+  "build": {
+    "frontendDist": "../web/dist",
+    "beforeBuildCommand": "npm --prefix web run build"
+  },
   "app": {
+    "withGlobalTauri": true,
     "windows": [],
     "security": { "csp": null }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "A read-only progress map for a folder of markdown notes",
+    "longDescription": "Atlas reads your markdown notes (an Obsidian vault, say) and shows a live map: today's plan and log, a goal tree with percentages, a road of upcoming dates and progress cards. It never writes to your notes and needs no account or network.",
+    "publisher": "Atlas contributors",
+    "copyright": "Copyright (c) 2026 Atlas contributors",
+    "license": "MIT",
+    "homepage": "https://github.com/Noarex/atlas",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "linux": { "deb": { "section": "utils" } }
+  }
 }

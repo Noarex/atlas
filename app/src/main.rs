@@ -1,45 +1,143 @@
 //! Atlas desktop window: a native webview on the local Atlas server.
 //! Reuses a server that is already running (e.g. a user service); otherwise
-//! starts one inside this process.
-use atlas_core::{config, server};
+//! starts one inside this process. Without a config it shows a first-start
+//! page that writes one. `atlas-app check|dump|serve|init` runs the CLI.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use atlas_core::{cli, config, init, server};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
-fn alive(port: u16) -> bool {
+struct AppState {
+    cfg_path: PathBuf,
+}
+
+enum Port {
+    Free,
+    Ours,
+    Other,
+}
+
+/// Who answers on `port`: nobody, an Atlas server for this config, or something else.
+/// Older servers do not report a config id; they count as ours.
+fn probe(port: u16, cfg_path: &Path) -> Port {
     let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)) else {
-        return false;
+        return Port::Free;
     };
     let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
     let req = format!("GET /api/ping HTTP/1.0\r\nHost: localhost:{port}\r\n\r\n");
     let mut buf = String::new();
-    s.write_all(req.as_bytes()).is_ok() && s.read_to_string(&mut buf).is_ok() && buf.contains("atlas")
+    if s.write_all(req.as_bytes()).is_err() || s.read_to_string(&mut buf).is_err() || !buf.contains("\"atlas\"") {
+        return Port::Other;
+    }
+    match buf.split_once("\"config\":\"").map(|(_, r)| r.split('"').next().unwrap_or("")) {
+        Some(id) if id != config::config_id(cfg_path) => Port::Other,
+        _ => Port::Ours,
+    }
+}
+
+enum Start {
+    Ready(Url),
+    NoConfig,
+    Broken(String),
+}
+
+/// Make sure a server for this config answers, and return its address.
+fn start(cfg_path: &Path) -> Start {
+    if !cfg_path.exists() {
+        return Start::NoConfig;
+    }
+    let cfg = match config::load(cfg_path) {
+        Ok(c) => c,
+        Err(e) => return Start::Broken(e),
+    };
+    let port = cfg["server"]["port"].as_u64().unwrap_or(8790) as u16;
+    match probe(port, cfg_path) {
+        Port::Ours => {}
+        Port::Other => return Start::Broken(format!("port {port} is used by another program (or an Atlas with another config): change [server] port in {}", cfg_path.display())),
+        Port::Free => {
+            if let Err(e) = server::serve(cfg_path, cfg, false) {
+                return Start::Broken(format!("cannot start the server on port {port}: {e}"));
+            }
+            let t = Instant::now();
+            while !matches!(probe(port, cfg_path), Port::Ours) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    Start::Ready(format!("http://127.0.0.1:{port}/").parse().expect("url"))
+}
+
+fn setup_url(error: Option<&str>) -> WebviewUrl {
+    let mut u = String::from("setup.html");
+    if let Some(e) = error {
+        let enc: String = e.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        u += &format!("?error={enc}");
+    }
+    WebviewUrl::App(u.into())
+}
+
+#[tauri::command]
+fn known_vaults() -> Vec<init::KnownVault> {
+    init::obsidian_vaults()
+}
+
+#[tauri::command]
+fn config_path(state: tauri::State<'_, AppState>) -> String {
+    state.cfg_path.display().to_string()
+}
+
+#[tauri::command]
+async fn create_config(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>, vault: String) -> Result<(), String> {
+    let p = &state.cfg_path;
+    if p.exists() {
+        let stamp = chrono_stamp();
+        let bak = p.with_file_name(format!("atlas.toml.bak-{stamp}"));
+        std::fs::rename(p, &bak).map_err(|e| format!("cannot keep the old config as {}: {e}", bak.display()))?;
+    }
+    init::write(Path::new(&vault), p, true)?;
+    match start(p) {
+        Start::Ready(url) => window.navigate(url).map_err(|e| e.to_string()),
+        Start::NoConfig => Err("the config was not written".into()),
+        Start::Broken(e) => Err(e),
+    }
+}
+
+fn chrono_stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    secs.to_string()
 }
 
 fn main() {
-    let cfg_path = std::env::args().skip_while(|a| a != "--config").nth(1).map(Into::into).unwrap_or_else(config::default_path);
-    let cfg = config::load(&cfg_path).unwrap_or_else(|e| {
-        eprintln!("atlas-app: {e}");
-        std::process::exit(2);
-    });
-    let port = cfg["server"]["port"].as_u64().unwrap_or(8790) as u16;
-    if !alive(port) {
-        if let Err(e) = server::serve(&cfg_path, cfg, false) {
-            eprintln!("atlas-app: {e}");
-            std::process::exit(1);
-        }
-        let t = Instant::now();
-        while !alive(port) && t.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| cli::COMMANDS.contains(&a.as_str())) {
+        std::process::exit(cli::run(args));
     }
-    let url = format!("http://127.0.0.1:{port}/").parse().expect("url");
+    let cfg_path = args.iter().skip_while(|a| *a != "--config").nth(1).map(PathBuf::from).unwrap_or_else(config::default_path);
+    let first = match start(&cfg_path) {
+        Start::Ready(url) => WebviewUrl::External(url),
+        Start::NoConfig => setup_url(None),
+        Start::Broken(e) => setup_url(Some(&e)),
+    };
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState { cfg_path })
+        .invoke_handler(tauri::generate_handler![known_vaults, config_path, create_config])
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            WebviewWindowBuilder::new(app, "main", first.clone())
                 .title("Atlas")
                 .inner_size(1280.0, 820.0)
+                .min_inner_size(420.0, 360.0)
                 .build()?;
             Ok(())
         })

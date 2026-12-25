@@ -42,6 +42,7 @@ async function load(tag: string, wait: number): Promise<void> {
   S.data = j as Data;
   S.notes.clear();
   applyTheme();
+  clock();
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
   if (first && D().root) { S.open.add(D().root!); N(D().root!).children.forEach(c => S.open.add(c)); }
   if (first) route(); else render(true);
@@ -89,7 +90,8 @@ function syncLine(): void {
 }
 
 function clock(): void {
-  const d = new Date();
+  let d = new Date();
+  try { if (D().pinned) d = new Date(D().generated); } catch { /* no data yet */ }
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   $("#clock")!.textContent = `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} · ${hm}`;
 }
@@ -238,7 +240,7 @@ function detail(n: Node | undefined): string {
       <a class="btn" href="${obsidian(note)}">open in obsidian ↗</a>` : ""}</div>`;
   const state = n.leaf && n.done != null ? (n.done ? ' <span class="ok">done</span>' : ' <span class="warn">open</span>') : "";
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
-    <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${mtext(m)}${state}</div>
+    <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">average of ${n.children.length} parts</span>` : mtext(m)}${state}</div>
     ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}
     ${m?.series ? spark(m) : ""}${tabs}`;
   if (S.tab === "note" && note) return head + `<div class="note" id="note" data-path="${esc(note)}">loading ${esc(note)}…</div>`;

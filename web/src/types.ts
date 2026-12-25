@@ -68,4 +68,6 @@ export interface Data {
   vault_name: string;
   theme: Theme;
   problems: string[];
+  pinned?: boolean;
+  version?: string;
 }

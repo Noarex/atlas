@@ -4,19 +4,32 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// `$ATLAS_CONFIG`, else `%APPDATA%\atlas\atlas.toml` on Windows and
+/// `$XDG_CONFIG_HOME/atlas/atlas.toml` (default `~/.config`) everywhere else.
 pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"));
+    if let Some(p) = std::env::var_os("ATLAS_CONFIG").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"))
+    };
     base.join("atlas").join("atlas.toml")
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn expand(p: &str, base: &Path) -> String {
-    let path = if let Some(rest) = p.strip_prefix("~/") {
+    let path = if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
         home().join(rest)
     } else if p == "~" {
         home()
@@ -37,4 +50,16 @@ pub fn load(path: &Path) -> Result<Value, String> {
         cfg["theme"]["follow"] = Value::String(expand(&f, &base));
     }
     Ok(cfg)
+}
+
+/// A short stable id of a config file (FNV-1a of its full path). `/api/ping`
+/// reports it so the desktop app can tell its own server from another one.
+pub fn config_id(path: &Path) -> String {
+    let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in full.to_string_lossy().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }

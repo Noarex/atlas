@@ -1,31 +1,88 @@
 # Atlas
 
 A read-only progress map for a folder of markdown notes (an Obsidian vault, say).
-You keep writing notes the way you already do. Atlas reads them, live, and shows:
+You keep writing notes the way you already do. Atlas reads them, live, and shows
+where you stand: no second record to keep, no account, no network.
 
-- **Home**: today's checks, plan, log, the next few days, "you are here" on the road ahead, a small map.
+![Home](docs/screenshots/home.png)
+
+- **Home**: today's checks, plan and log, the next few days, "you are here" on the road ahead, a small map.
 - **Tree**: one big goal broken into areas, projects, topics and single records. Every node shows
-  how full it is, what happened (matching log lines), what is next (matching plan rows), and its source note.
+  how full it is, what happened (matching log lines), what is next (matching plan rows) and its source note.
 - **Road**: milestones on a time line that compresses the far future.
 - **Progress**: one card per measured thing, with a small history where there is one.
 
-No second record to keep, no account, no network. If something cannot be read it says
-`no data`, never `0`. There are no streak counters.
+If something cannot be read it says `no data`, never `0`. There are no streak counters.
+Atlas never writes to your notes.
 
-## Run it
+| Tree | Road | Progress |
+|---|---|---|
+| ![Tree](docs/screenshots/tree.png) | ![Road](docs/screenshots/road.png) | ![Progress](docs/screenshots/progress.png) |
+
+## Install
+
+Download the file for your system from the [latest release](https://github.com/Noarex/atlas/releases/latest):
+
+| system | file |
+|---|---|
+| Debian, Ubuntu | `Atlas_<version>_amd64.deb` |
+| Fedora, openSUSE | `Atlas-<version>-1.x86_64.rpm` |
+| any Linux | `Atlas_<version>_amd64.AppImage` (make it executable, run it) |
+| Arch | `makepkg -si` in [`packaging/arch`](packaging/arch/PKGBUILD) |
+| macOS | `Atlas_<version>_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
+| Windows | `Atlas_<version>_x64-setup.exe` or `_x64_en-US.msi` |
+
+The builds are not signed. On macOS, the first time: right-click Atlas → Open (or
+`xattr -dr com.apple.quarantine /Applications/Atlas.app`). On Windows: "More info" → "Run anyway".
+
+## First start
+
+Open Atlas and pick your notes folder (Obsidian vaults on the computer are listed).
+Atlas writes a starter config and shows the map right away:
+
+- your daily notes (found from Obsidian's settings, or the folder full of `YYYY-MM-DD.md` files) become the log;
+- every top folder becomes a node, filled by its ticked tasks (`- [x]`) out of all tasks.
+
+Then grow it: open the config (its path is shown on the first-start page; usually
+`~/.config/atlas/atlas.toml`, `%APPDATA%\atlas\atlas.toml` on Windows), add goals,
+counters, a plan table, dates for the road. Atlas reloads on save.
+**[docs/config.md](docs/config.md)** explains every key, and
+[`example/atlas.toml`](example/atlas.toml) uses all of them against a made-up vault.
+
+## Command line
+
+The app doubles as the command line tool (`atlas-app <command>`; built from source it is also `atlas`):
+
+```
+atlas init [FOLDER]   write a starter config (default: your last opened Obsidian vault)
+atlas check           print what Atlas reads from your notes, and any config problems
+atlas serve           run only the server, for a browser or a phone
+atlas dump            print the full JSON snapshot
+```
+
+**On your phone:** add the computer's LAN or VPN address (Tailscale works well) to
+`[server] hosts`, run `atlas serve` (or the [user service](packaging/atlas.service)),
+open `http://<address>:8790`. The server only answers GET and only for the listed
+addresses, and never serves folders listed under `private`.
+
+## Keys
+
+`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian
+
+## Build from source
+
+Needs Rust (stable) and Node.js; on Linux also the WebKitGTK development files
+(`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-dev` on Debian/Ubuntu).
 
 ```sh
-cd web && npm install && npm run build && cd ..
-cargo build --release
+npm --prefix web ci && npm --prefix web run build
+cargo build --release            # target/release/atlas and target/release/atlas-app
 # try it on the bundled example vault (dates are pinned so "today" has data):
 ATLAS_NOW=2027-01-04T15:00 ./target/release/atlas serve --config example/atlas.toml
 # open http://127.0.0.1:8791
+# installers for your system:
+npm ci && npx tauri build
 ```
-
-Your own config lives at `~/.config/atlas/atlas.toml` (start from `example/atlas.toml`).
-`atlas check` prints what Atlas understood from your notes and lists config problems.
-
-The desktop window is `atlas-app` (Tauri). It reuses a running `atlas serve` or starts one itself.
 
 ## How it fits together
 
@@ -35,28 +92,16 @@ core/   Rust. Reads notes, builds one JSON snapshot, serves it.
   dates.rs    finds dates in text ("4 Jan", "2027-01-04"), month names from the config
   model.rs    config -> metrics, the tree, today, the road
   server.rs   tiny HTTP server, file watcher, long-poll /api/data
+  init.rs     starter config for a notes folder
   theme.rs    gruvbox / slate / nord
 web/    TypeScript UI (no framework), bundled by esbuild and embedded into the binary.
-app/    Tauri window around the same server.
+app/    Tauri window around the same server, plus the first-start page.
 example/  a made-up vault and its config.
 ```
 
-The server rebuilds the snapshot when a note changes (and once a minute, for the date),
-and the page waits on `/api/data?tag=…&wait=25` so updates show up within a second.
-It only answers GET, only on the hosts in the config, and never reads folders listed under `private`.
-
-### Metric kinds
-
-| kind | reads | shows |
-|---|---|---|
-| `counter` | `value`/`target` groups in a note | `3/8 blocks` |
-| `checklist` | `- [x]` items in a note or section | `12/40 steps` |
-| `range` | dated values, a start and a target | `80.6 kg → 75 kg` |
-| `table` | a column of a markdown table | last value against a target |
-| `latest` | the newest matching daily-log line | the line itself |
-| `countdown` | a date in a note | `in 9 days` |
-
-Children of a node can come from a checklist, a list pattern, a table, or a glob of files.
+The server rebuilds the snapshot when a note changes (and once a minute, for the date);
+the page waits on `/api/data?tag=…&wait=25`, so changes show up within a second.
+Idle, it uses no CPU to speak of; the server takes about 20 MB of memory.
 
 ## License
 

@@ -270,7 +270,7 @@ fn handle(shared: &Shared, req: Request) {
     }
     let (path, q) = query(req.url());
     match path.as_str() {
-        "/api/ping" => send_json(req, 200, &json!({ "atlas": env!("CARGO_PKG_VERSION") })),
+        "/api/ping" => send_json(req, 200, &json!({ "atlas": env!("CARGO_PKG_VERSION"), "config": config::config_id(&shared.cfg_path) })),
         "/api/data" => {
             let wait = q.get("wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0).min(55);
             let tag = q.get("tag").cloned().unwrap_or_default();

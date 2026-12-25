@@ -73,7 +73,8 @@ impl Vault {
                     .flatten()
                     .filter_map(|p| {
                         let rel = p.strip_prefix(&self.root).ok()?.to_string_lossy().into_owned();
-                        (rel.ends_with(".md") && self.allowed(&rel)).then_some(rel)
+                        let hidden = rel.split(['/', '\\']).any(|c| c.starts_with('.'));
+                        (rel.ends_with(".md") && !hidden && self.allowed(&rel)).then_some(rel.replace('\\', "/"))
                     })
                     .collect()
             })
@@ -193,10 +194,11 @@ pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
     let daily = &ctx.cfg["daily"];
     let Some(path) = s(daily, "path") else { return vec![] };
     let Ok(rx) = ctx.re(s(daily, "entry").unwrap_or(DEFAULT_ENTRY)) else { return vec![] };
+    let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
     let mut out = vec![];
     for back in (0..=u(daily, "lookback_days", 21) as i64).rev() {
         let d = ctx.today - Duration::days(back);
-        let rel = path.replace("{date}", &d.format("%Y-%m-%d").to_string());
+        let rel = path.replace("{date}", &d.format(fmt).to_string());
         let Some(text) = ctx.vault.read(&rel) else { continue };
         for line in text.lines() {
             if let Some(h) = match_start(&rx, line) {
@@ -211,6 +213,11 @@ pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// chrono panics while formatting a bad pattern, so check it first.
+pub fn valid_strftime(fmt: &str) -> bool {
+    !fmt.is_empty() && !chrono::format::StrftimeItems::new(fmt).any(|i| matches!(i, chrono::format::Item::Error))
 }
 
 fn split_items(cell: &str, sep: &str) -> Vec<String> {
@@ -372,8 +379,14 @@ fn m_counter(ctx: &Ctx, spec: &Value) -> MetricOut {
 }
 
 fn m_checklist(ctx: &Ctx, spec: &Value) -> MetricOut {
-    let Some(body) = ctx.body(spec) else { return Ok(None) };
-    let items = md::checklist(&body);
+    // `glob` counts the tasks of many notes at once; `file` (+ `section`) reads one.
+    let items: Vec<md::CheckItem> = match s(spec, "glob") {
+        Some(g) => ctx.vault.glob(g).iter().filter_map(|rel| ctx.vault.read(rel)).flat_map(|t| md::checklist(&t)).collect(),
+        None => {
+            let Some(body) = ctx.body(spec) else { return Ok(None) };
+            md::checklist(&body)
+        }
+    };
     if items.is_empty() {
         return Ok(None);
     }
