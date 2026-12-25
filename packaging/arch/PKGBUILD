@@ -9,7 +9,7 @@ license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3')
 makedepends=('cargo' 'npm')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('9b02d319d3cd92c88c1db25400582468a57764ae742e9b00db80f0b08ff183ff')
 
 build() {
   cd "atlas-$pkgver"
