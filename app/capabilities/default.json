@@ -1,7 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Only the bundled first-start page gets these; the map itself (served over http) has no IPC access.",
-  "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "description": "The bundled first-start page: folder picker dialog. The map page has its own, smaller capability (map.json).",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "allow-known-vaults",
+    "allow-config-path",
+    "allow-create-config",
+    "allow-back-to-map"
+  ]
 }

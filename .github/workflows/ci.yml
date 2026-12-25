@@ -35,6 +35,9 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: swatinem/rust-cache@v2
       - run: npm --prefix web ci && npm --prefix web run build
       - run: cargo build -p atlas-app
+      - run: cargo clippy --workspace --all-targets -- -D warnings

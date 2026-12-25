@@ -4,8 +4,9 @@ Atlas reads one TOML file: `$ATLAS_CONFIG`, else `~/.config/atlas/atlas.toml`
 (`%APPDATA%\atlas\atlas.toml` on Windows). The desktop app writes a starter one on
 first start, `atlas init /path/to/notes` does the same from a terminal, and
 [`example/atlas.toml`](../example/atlas.toml) uses every feature against a made-up vault.
-Atlas reloads the file when you save it; `atlas check` prints what it understood and
-lists problems.
+Atlas reloads the file when you save it. If an edit does not parse, the last good
+config stays in use and the error is listed in the status line and under `c` (config).
+`atlas check` prints what it understood and lists problems.
 
 Paths inside the notes folder use `/` on every system. Patterns are regular
 expressions (Rust `regex` syntax plus look-around); write them in single quotes

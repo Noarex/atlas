@@ -39,7 +39,7 @@ pub fn obsidian_vaults() -> Vec<KnownVault> {
             out.push((v["ts"].as_i64().unwrap_or(0), KnownVault { name, path: p }));
         }
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by_key(|a| std::cmp::Reverse(a.0));
     out.into_iter().map(|(_, v)| v).collect()
 }
 
@@ -76,13 +76,12 @@ pub fn moment_to_strftime(m: &str) -> String {
 /// (folder, strftime format) of the daily notes, from Obsidian's settings or
 /// by finding the folder with the most `YYYY-MM-DD.md` files.
 fn daily_notes(vault: &Path) -> Option<(String, String)> {
-    if let Ok(text) = std::fs::read_to_string(vault.join(".obsidian/daily-notes.json")) {
-        if let Ok(j) = serde_json::from_str::<Value>(&text) {
+    if let Ok(text) = std::fs::read_to_string(vault.join(".obsidian/daily-notes.json"))
+        && let Ok(j) = serde_json::from_str::<Value>(&text) {
             let folder = j["folder"].as_str().unwrap_or("").trim_matches('/').to_string();
             let fmt = moment_to_strftime(j["format"].as_str().filter(|f| !f.is_empty()).unwrap_or("YYYY-MM-DD"));
             return Some((folder, fmt));
         }
-    }
     let dated = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}\.md$").unwrap();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for f in walk(vault, 3) {

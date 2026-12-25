@@ -30,6 +30,36 @@ function ancestors(id: string): Node[] {
 const obsidian = (path: string) =>
   `obsidian://open?vault=${encodeURIComponent(D().vault_name)}&file=${encodeURIComponent(path.replace(/\.md$/, ""))}`;
 
+// ------------------------------------------------------------ config panel
+// Inside the desktop app the page may call a few window commands (see
+// app/capabilities); in a browser the panel only shows the path and problems.
+type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+const app = (): Invoke | null => (window as unknown as { __TAURI__?: { core?: { invoke: Invoke } } }).__TAURI__?.core?.invoke ?? null;
+
+function configPanel(show = true): void {
+  const el = $("#cfgpanel")!;
+  el.hidden = !show;
+  if (!show || !S.data) return;
+  const probs = D().problems;
+  const inApp = app();
+  el.innerHTML = `<h2>config<span class="spacer"></span><span class="muted"><kbd>esc</kbd> close</span></h2>
+    <div class="cfgbody">
+      <div class="muted">file</div><div class="path">${esc(D().config_path ?? "?")}</div>
+      <div class="muted">problems</div>
+      <div>${probs.length ? `<ul>${probs.map(p => `<li class="warn">${esc(p)}</li>`).join("")}</ul>` : '<span class="ok">none</span>'}</div>
+      <div class="muted">atlas</div><div>${esc(D().version ?? "?")}</div>
+      <div class="muted">reload</div><div>saving the file updates this page; a broken edit is listed above and the last good config stays</div>
+    </div>
+    ${inApp ? `<div class="cfgacts">
+      <button data-act="open_config"><kbd>e</kbd> open in editor</button>
+      <button data-act="show_config"><kbd>f</kbd> show in folder</button>
+      <button data-act="change_folder"><kbd>n</kbd> choose another notes folder…</button>
+      <span class="err" id="cfgerr"></span></div>` : ""}`;
+  el.querySelectorAll<HTMLElement>("button[data-act]").forEach(b => b.addEventListener("click", () => {
+    app()!(b.dataset.act!).catch(e => { $("#cfgerr")!.textContent = String(e); });
+  }));
+}
+
 // ------------------------------------------------------------ data (live)
 async function load(tag: string, wait: number): Promise<void> {
   const r = await fetch(`/api/data?tag=${encodeURIComponent(tag)}&wait=${wait}`, { cache: "no-store" });
@@ -85,7 +115,7 @@ function syncLine(): void {
   if (S.error) { el.innerHTML = `<span class="bad">offline (${esc(S.error)})</span> · showing the last data`; return; }
   if (!S.data) return;
   const ago = Math.round((Date.now() - S.lastSync) / 1000);
-  const probs = D().problems.length ? ` · <span class="warn" title="${esc(D().problems.join("\n"))}">${D().problems.length} config problem(s)</span>` : "";
+  const probs = D().problems.length ? ` · <a class="warn" data-cfg title="${esc(D().problems.join("\n"))}">${D().problems.length} config problem(s)</a>` : "";
   el.innerHTML = `<span class="ok">●</span> live · checked ${ago < 3 ? "just now" : ago + "s ago"} · theme ${esc(D().theme.name)}${probs}`;
 }
 
@@ -123,6 +153,7 @@ function route(): void {
 // ------------------------------------------------------------ render
 function render(keepScroll = false): void {
   if (!S.data) return;
+  if (!$("#cfgpanel")!.hidden) configPanel();
   $$("#tabs a").forEach(a => a.classList.toggle("on", a.dataset.view === S.view));
   const panes = () => $$("main, .tree, .detail");
   const scroll = keepScroll ? panes().map(e => e.scrollTop) : null;
@@ -467,6 +498,13 @@ document.addEventListener("click", e => {
 
 document.addEventListener("keydown", e => {
   if (!S.data) return;
+  const panel = $("#cfgpanel")!;
+  if (!panel.hidden) {
+    const act = ({ e: "open_config", f: "show_config", n: "change_folder" } as Record<string, string>)[e.key];
+    if (e.key === "Escape" || e.key === "c") { e.preventDefault(); configPanel(false); }
+    else if (act && app()) app()!(act).catch(err => { $("#cfgerr")!.textContent = String(err); });
+    return;
+  }
   const search = $("#search")!;
   if (!search.hidden) {
     const items = $$("#hits li");
@@ -485,6 +523,7 @@ document.addEventListener("keydown", e => {
   if ((e.target as Element).matches("input,textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   if (k === "/") { e.preventDefault(); return openSearch(); }
+  if (k === "c") return configPanel();
   if (/^[1-4]$/.test(k)) return go(VIEWS[+k - 1]);
   if (k === "Escape") return history.back();
   if (k === "o" && S.view === "tree") { const p = S.notePath || N(S.sel)?.note; if (p) location.href = obsidian(p); return; }
@@ -502,6 +541,9 @@ document.addEventListener("keydown", e => {
   else if (k === "Enter") go("tree", S.sel, S.tab === "note" ? "overview" : "note");
 });
 
+document.addEventListener("click", e => {
+  if ((e.target as Element).closest("[data-cfg]")) configPanel();
+});
 $("#q")!.addEventListener("input", e => searchHits((e.target as HTMLInputElement).value));
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", () => { if (S.view === "road" || S.view === "home") drawRoads(); });

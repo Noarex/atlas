@@ -10,6 +10,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
     cfg_path: PathBuf,
@@ -106,6 +107,36 @@ async fn create_config(window: tauri::WebviewWindow, state: tauri::State<'_, App
     }
 }
 
+/// The map's config panel: open the config in the default editor.
+#[tauri::command]
+fn open_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    app.opener().open_path(state.cfg_path.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The map's config panel: show the config file in the file manager.
+#[tauri::command]
+fn show_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    app.opener().reveal_item_in_dir(&state.cfg_path).map_err(|e| e.to_string())
+}
+
+/// The map's config panel: back to the folder picker (the current config stays until a new folder is picked).
+#[tauri::command]
+fn change_folder(window: tauri::WebviewWindow) -> Result<(), String> {
+    let base = if cfg!(any(windows, target_os = "android")) { "http://tauri.localhost/" } else { "tauri://localhost/" };
+    let url = format!("{base}setup.html?again=1").parse::<Url>().map_err(|e| e.to_string())?;
+    window.navigate(url).map_err(|e| e.to_string())
+}
+
+/// The folder picker, opened from the map: return without changing anything.
+#[tauri::command]
+fn back_to_map(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    match start(&state.cfg_path) {
+        Start::Ready(url) => window.navigate(url).map_err(|e| e.to_string()),
+        Start::NoConfig => Err("there is no config yet: pick a folder".into()),
+        Start::Broken(e) => Err(e),
+    }
+}
+
 fn chrono_stamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     secs.to_string()
@@ -122,7 +153,17 @@ fn main() {
         Start::NoConfig => setup_url(None),
         Start::Broken(e) => setup_url(Some(&e)),
     };
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Debug builds only: run a script on every page load, for UI tests without input devices.
+    #[cfg(debug_assertions)]
+    let builder = builder.on_page_load(|w, p| {
+        if matches!(p.event(), tauri::webview::PageLoadEvent::Finished)
+            && let Ok(js) = std::env::var("ATLAS_TEST_EVAL")
+        {
+            let _ = w.eval(&js);
+        }
+    });
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -131,8 +172,9 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState { cfg_path })
-        .invoke_handler(tauri::generate_handler![known_vaults, config_path, create_config])
+        .invoke_handler(tauri::generate_handler![known_vaults, config_path, create_config, open_config, show_config, change_folder, back_to_map])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", first.clone())
                 .title("Atlas")

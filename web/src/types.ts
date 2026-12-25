@@ -69,5 +69,6 @@ export interface Data {
   theme: Theme;
   problems: string[];
   pinned?: boolean;
+  config_path?: string;
   version?: string;
 }

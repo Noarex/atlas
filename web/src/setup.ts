@@ -37,6 +37,13 @@ async function pick(path: string): Promise<void> {
 async function main(): Promise<void> {
   const why = new URLSearchParams(location.search).get("error");
   if (why) error(`${why}\n\nPick a folder to write a fresh config (the old one is kept as a .bak file), or fix the file and restart Atlas.`);
+  if (new URLSearchParams(location.search).get("again")) {
+    const back = $("#back");
+    back.hidden = false;
+    const goBack = () => T.core.invoke("back_to_map").catch(e => error(String(e)));
+    back.addEventListener("click", goBack);
+    document.addEventListener("keydown", e => { if (e.key === "Escape") void goBack(); });
+  }
   $("#cfg").textContent = await T.core.invoke<string>("config_path");
   const vaults = await T.core.invoke<KnownVault[]>("known_vaults");
   const ul = $("#vaults");

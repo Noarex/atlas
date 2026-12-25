@@ -164,6 +164,22 @@ table.list tr.nextup td { background: color-mix(in srgb, var(--accent) 10%, tran
 #hits li.on { background: var(--overlay); }
 #hits li .p { color: var(--muted); font-size: 11px; margin-left: auto; }
 
+#cfgpanel {
+  position: fixed; top: 12%; left: 50%; transform: translateX(-50%); width: min(760px, 94vw);
+  background: var(--bg); border: 1px solid var(--accent); box-shadow: 0 10px 40px #0008; z-index: 9;
+}
+#cfgpanel .cfgbody { display: grid; grid-template-columns: 90px 1fr; gap: 8px 14px; padding: 12px 14px; }
+#cfgpanel .path { font-family: var(--mono); word-break: break-all; }
+#cfgpanel ul { margin: 0; padding-left: 16px; }
+#cfgpanel .cfgacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 14px 14px; }
+#cfgpanel button {
+  background: var(--bg_alt); color: var(--text); border: 1px solid var(--overlay); border-radius: 0;
+  font: 13px var(--mono); padding: 6px 10px; cursor: pointer;
+}
+#cfgpanel button:hover { border-color: var(--accent); }
+#cfgpanel .err { color: var(--red, #fb4934); }
+[data-cfg] { cursor: pointer; }
+
 @media (max-width: 900px) {
   .counter { flex-wrap: wrap; gap: 4px 10px; }
   .counter .big { font-size: 16px; }

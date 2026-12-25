@@ -74,11 +74,10 @@ impl Locale {
             if taken.iter().any(|r| r.contains(&m.start())) {
                 continue;
             }
-            if let Some(month) = self.month(&c[1]) {
-                if let Some(d) = NaiveDate::from_ymd_opt(c[2].parse().unwrap_or(0), month, 1) {
+            if let Some(month) = self.month(&c[1])
+                && let Some(d) = NaiveDate::from_ymd_opt(c[2].parse().unwrap_or(0), month, 1) {
                     found.push((m.start(), d));
                 }
-            }
         }
         found.sort();
         found

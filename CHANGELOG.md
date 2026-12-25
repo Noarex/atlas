@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-26)
+
+- Config panel (`c`): where the config file is, the Atlas version, and every problem. A config edit that does not parse is now shown there and in the status line (the last good config stays in use); before, it was only printed to the terminal.
+- In the desktop app the panel can open the config in your editor (`e`), show it in the file manager (`f`) and go back to the folder picker (`n`; `esc` returns without changing anything).
+- The map page gets only these three window commands; everything else stays limited to the bundled first-start page.
+- A plain `cargo build` now gives the same production app as `tauri build` (the PKGBUILD relies on it).
+
 ## 0.1.0 (2026-12-26)
 
 First public release.

@@ -19,6 +19,8 @@ pub struct Shared {
     changed: Condvar,
     names: Mutex<(Option<Instant>, HashMap<String, String>)>,
     allowed_hosts: Vec<String>,
+    /// Why the last config edit was not applied (the previous config stays in use).
+    cfg_error: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -35,6 +37,12 @@ impl Shared {
     fn rebuild(&self) {
         let cfg = self.cfg.read().unwrap().clone();
         let mut data = snapshot(&cfg, now());
+        if let Some(e) = self.cfg_error.lock().unwrap().as_ref()
+            && let Some(p) = data["problems"].as_array_mut()
+        {
+            p.insert(0, json!(format!("config edit not applied, still using the last good one: {e}")));
+        }
+        data["config_path"] = json!(self.cfg_path.display().to_string());
         let generated = data.as_object_mut().and_then(|o| o.remove("generated"));
         let mut h = std::collections::hash_map::DefaultHasher::new();
         serde_json::to_vec(&data).unwrap_or_default().hash(&mut h);
@@ -163,10 +171,14 @@ fn watch(shared: Arc<Shared>) {
             match config::load(&shared.cfg_path) {
                 Ok(cfg) => {
                     *shared.cfg.write().unwrap() = cfg;
+                    *shared.cfg_error.lock().unwrap() = None;
                     (vault, theme) = watched(&shared, &mut watcher);
                     eprintln!("atlas: config reloaded");
                 }
-                Err(e) => eprintln!("atlas: config not reloaded: {e}"),
+                Err(e) => {
+                    eprintln!("atlas: config not reloaded: {e}");
+                    *shared.cfg_error.lock().unwrap() = Some(e);
+                }
             }
         }
         if relevant {
@@ -330,6 +342,7 @@ pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, St
         changed: Condvar::new(),
         names: Mutex::new((None, HashMap::new())),
         allowed_hosts: allowed,
+        cfg_error: Mutex::new(None),
     });
     shared.rebuild();
     let listen = |addr: &str| -> Result<std::thread::JoinHandle<()>, String> {

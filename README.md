@@ -67,7 +67,7 @@ addresses, and never serves folders listed under `private`.
 
 ## Keys
 
-`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian
+`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian · `c` config: the file's path and any problems; in the desktop app also `e` open it in your editor, `f` show it in the file manager, `n` pick another notes folder
 
 ## Build from source
 

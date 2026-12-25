@@ -550,11 +550,10 @@ impl Tree {
         full.insert("id".into(), json!(nid));
         full.insert("parent".into(), json!(parent));
         self.nodes.insert(nid.clone(), Value::Object(full));
-        if let Some(p) = parent {
-            if let Some(ch) = self.nodes[p]["children"].as_array_mut() {
+        if let Some(p) = parent
+            && let Some(ch) = self.nodes[p]["children"].as_array_mut() {
                 ch.push(json!(nid));
             }
-        }
         nid
     }
 
@@ -796,16 +795,15 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         let node = tree.nodes[id].as_object_mut().unwrap();
         let leaf = node.get("leaf") == Some(&Value::Bool(true));
         let has_summary = node.get("summary").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-        if !has_summary && !leaf {
-            if let Some(text) = node.get("note").and_then(Value::as_str).and_then(|n| ctx.vault.read(n)) {
+        if !has_summary && !leaf
+            && let Some(text) = node.get("note").and_then(Value::as_str).and_then(|n| ctx.vault.read(n)) {
                 let (_, body) = md::frontmatter(&text);
                 node.insert("summary".into(), json!(md::first_paragraph(body, 400)));
             }
-        }
         attach_log(ctx, node);
     }
     if let Some(r) = &root {
-        rollup(&mut tree.nodes, &r, false);
+        rollup(&mut tree.nodes, r, false);
     }
     (tree.nodes, root, problems)
 }
@@ -865,11 +863,10 @@ pub fn build_road(ctx: &Ctx) -> Vec<Value> {
                 }
                 let label = md::plain(&row[lcol]);
                 let date_text = md::plain(&row[dcol]);
-                if let Some(f) = &filt {
-                    if !f.is_match(&format!("{label} {date_text}")).unwrap_or(false) {
+                if let Some(f) = &filt
+                    && !f.is_match(&format!("{label} {date_text}")).unwrap_or(false) {
                         continue;
                     }
-                }
                 let Some(d) = ctx.locale.first(&date_text, ctx.today) else { continue };
                 let head = match cut.as_ref().and_then(|c| c.find(&label).ok().flatten()) {
                     Some(m) => &label[..m.start()],

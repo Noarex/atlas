@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-back-to-map"
+description = "Enables the back_to_map command without any pre-configured scope."
+commands.allow = ["back_to_map"]
+
+[[permission]]
+identifier = "deny-back-to-map"
+description = "Denies the back_to_map command without any pre-configured scope."
+commands.deny = ["back_to_map"]
