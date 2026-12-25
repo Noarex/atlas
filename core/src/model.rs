@@ -557,6 +557,21 @@ fn obj(v: Value) -> Obj {
     }
 }
 
+/// A checklist item's title. With `title_max` set (long log-style items), a leading
+/// `**bold**` part is the title, and the result is cut to that many characters.
+fn short_title(text: &str, max: Option<usize>) -> String {
+    let Some(max) = max.filter(|m| *m > 1) else { return md::plain(text) };
+    let t = text.trim_start();
+    let lead = t.strip_prefix("**").and_then(|r| r.find("**").map(|e| &r[..e]));
+    let title = md::plain(lead.unwrap_or(t)).trim_end_matches([':', ' ', '.']).to_string();
+    if title.chars().count() <= max {
+        title
+    } else {
+        let cut: String = title.chars().take(max - 1).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
 fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Result<(), String> {
     let file = s(spec, "file");
     match s(spec, "kind").unwrap_or("") {
@@ -573,16 +588,18 @@ fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Res
             }
             static PAREN: std::sync::LazyLock<regex::Regex> =
                 std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\(.*?\)\s*$").unwrap());
+            // One group with no heading of its own: leaves hang straight off the parent.
+            let flat = groups.len() == 1 && groups[0].0 == parent_title;
             for (heading, items) in groups {
                 let done = items.iter().filter(|i| i.done).count();
                 let total = items.len();
-                let g = tree.add(Some(parent), obj(json!({
+                let g = if flat { parent.to_string() } else { tree.add(Some(parent), obj(json!({
                     "title": PAREN.replace(&heading, "").to_string(), "note": file, "anchor": heading,
                     "metric": { "value": done, "target": total, "pct": done as f64 / total as f64,
                                 "text": format!("{done}/{total}") },
-                })));
+                }))) };
                 for item in items {
-                    let title = md::plain(&item.text);
+                    let title = short_title(&item.text, n(spec, "title_max").map(|v| v as usize));
                     tree.add(Some(&g), obj(json!({
                         "title": title, "leaf": true, "done": item.done, "note": file,
                         "line": item.line, "keywords": [leaf_keyword(&title)],
