@@ -660,15 +660,25 @@ pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, St
         kept: Mutex::default(),
         unsaved: AtomicBool::new(false),
     });
-    shared.rebuild();
+    // The first build runs on the thread that does the later ones: what it keeps is used again.
+    let sh = shared.clone();
+    let (built, ready) = mpsc::channel();
+    let (start, go) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        sh.rebuild();
+        let _ = built.send(());
+        if go.recv().is_ok() {
+            watch(sh);
+        }
+    });
+    ready.recv().map_err(|_| "could not read the notes".to_string())?;
     let missing = shared.listen();
     let bound: Vec<String> = settings::hosts(&shared.cfg.read().unwrap()).iter()
         .filter(|h| !missing.contains(h)).map(|h| format!("http://{h}:{port}")).collect();
     if bound.is_empty() {
         return Err(format!("could not listen on any of {missing:?} port {port}"));
     }
-    let sh = shared.clone();
-    std::thread::spawn(move || watch(sh));
+    let _ = start.send(());
     if block {
         loop {
             std::thread::park();

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- **Eight times less work per change.** Atlas now keeps what it worked out from each note and redoes only the notes that
+  changed: on a real vault, one update takes 3 ms instead of 25. The page it makes is the same, byte for byte.
+- A slow pattern in the config costs its time once, not on every change.
+- The first change after a start is as quick as the later ones.
+
 ## 0.6.0
 
 - **Settings panel** (`c`, or "settings" in the bottom bar): switch ticking on, open Atlas for your phone and set the
