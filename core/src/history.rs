@@ -113,7 +113,7 @@ pub fn backfill(cfg: &Value, cfg_path: &Path, days: Option<i64>, force: bool) ->
         let end = NaiveDateTime::new(d + Duration::days(1), NaiveTime::from_hms_opt(start_h.min(23), 0, 0).unwrap());
         let at = end - Duration::minutes(1);
         if let Some(rev) = model::commit_before(&root, end) {
-            let vault = model::Vault::at_commit(&root, &private, &rev)?;
+            let vault = model::Vault::at_commit(&root, &private, &rev)?.only(&model::only(cfg));
             if put(&mut h, &key, record(&model::build_in(cfg, at, vault))) {
                 filled += 1;
             }

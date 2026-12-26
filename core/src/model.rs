@@ -14,15 +14,20 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 pub const DEFAULT_ENTRY: &str =
     r"^\s*[-*]\s+\((?P<time>\d{1,2}:\d{2})\)\s*(?:\(\d{1,2}:\d{2}[^)]*\)\s*)?(?P<text>.+)$";
 
 type Obj = Map<String, Value>;
 
+type TaskCount = (SystemTime, u64, (usize, usize));
+
 thread_local! {
     /// Compiled patterns survive between rebuilds (the server rebuilds on one thread).
     static USER_RX: RefCell<HashMap<String, Rc<Regex>>> = RefCell::new(HashMap::new());
+    /// Task counts per note, with the file time and size they belong to.
+    static TASKS: RefCell<HashMap<PathBuf, TaskCount>> = RefCell::new(HashMap::new());
     static KEY_SET: RefCell<Option<(Vec<String>, Rc<regex::RegexSet>)>> = const { RefCell::new(None) };
 }
 
@@ -33,6 +38,8 @@ pub struct Vault {
     private: Vec<String>,
     /// `!path` entries of `private`: the exceptions inside a private folder.
     public: Vec<String>,
+    /// `only`: when not empty, nothing outside these folders and notes is read.
+    only: Vec<String>,
     cache: RefCell<HashMap<String, Option<Rc<String>>>>,
     /// Set when the notes are read as they were at a past git commit (`atlas backfill`).
     git: Option<GitRev>,
@@ -83,9 +90,16 @@ impl Vault {
             root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
             private: private.iter().filter(|p| !p.starts_with('!')).map(|p| format!("{}/", p.trim_matches('/'))).collect(),
             public: private.iter().filter_map(|p| p.strip_prefix('!')).map(|p| format!("{}/", p.trim_matches('/'))).collect(),
+            only: vec![],
             cache: RefCell::new(HashMap::new()),
             git: None,
         }
+    }
+
+    /// Read nothing but these folders and notes (an empty list: no limit).
+    pub fn only(mut self, only: &[String]) -> Vault {
+        self.only = only.iter().map(|p| format!("{}/", p.trim_matches('/'))).collect();
+        self
     }
 
     /// The notes as they were at commit `rev`.
@@ -132,6 +146,9 @@ impl Vault {
             return false;
         }
         let with = format!("{rel}/");
+        if !self.only.is_empty() && !self.only.iter().any(|p| with.starts_with(p.as_str())) {
+            return false;
+        }
         !self.private.iter().any(|p| with.starts_with(p.as_str())) || self.public.iter().any(|p| with.starts_with(p.as_str()))
     }
 
@@ -139,6 +156,16 @@ impl Vault {
         let p = self.root.join(rel).canonicalize().ok()?;
         let r = p.strip_prefix(&self.root).ok()?;
         self.allowed(&r.to_string_lossy()).then_some(p)
+    }
+
+    /// Full path, change time and size of a note on disk (None at a past commit).
+    fn stamp(&self, rel: &str) -> Option<(PathBuf, SystemTime, u64)> {
+        if self.git.is_some() {
+            return None;
+        }
+        let p = self.path(rel)?;
+        let m = p.metadata().ok()?;
+        Some((p, m.modified().ok()?, m.len()))
     }
 
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
@@ -203,7 +230,7 @@ impl Vault {
                 continue;
             }
             let inside = format!("{sub}/");
-            if depth <= 1 || !(self.allowed(&sub) || !name.starts_with('.') && self.public.iter().any(|p| p.starts_with(&inside))) {
+            if depth <= 1 || !(self.allowed(&sub) || !name.starts_with('.') && self.public.iter().chain(&self.only).any(|p| p.starts_with(&inside))) {
                 continue;
             }
             let real = if kind.is_symlink() {
@@ -248,6 +275,8 @@ pub struct Ctx<'a> {
     pub today: NaiveDate,
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanItem>,
+    /// Where the config and the notes no longer fit together, shown in the interface.
+    pub drift: RefCell<Vec<String>>,
 }
 
 impl Ctx<'_> {
@@ -267,9 +296,93 @@ impl Ctx<'_> {
         Ok(r)
     }
 
+    fn warn(&self, text: String) {
+        let mut d = self.drift.borrow_mut();
+        if !d.contains(&text) {
+            d.push(text);
+        }
+    }
+
+    /// Like `warn`, unless the config says that this may be missing (`optional = true`).
+    fn miss(&self, spec: &Value, text: String) {
+        if spec.get("optional") != Some(&Value::Bool(true)) {
+            self.warn(text);
+        }
+    }
+
     fn body(&self, spec: &Value) -> Option<String> {
-        let text = self.vault.read(s(spec, "file")?)?;
-        md::section(&text, s(spec, "section"))
+        let file = s(spec, "file")?;
+        let Some(text) = self.vault.read(file) else {
+            self.miss(spec, format!("{file}: no such note (moved, renamed, or private)"));
+            return None;
+        };
+        let body = md::section(&text, s(spec, "section"));
+        if body.is_none() {
+            self.miss(spec, format!("{file}: no heading that starts with {:?}", s(spec, "section").unwrap_or("")));
+        }
+        body
+    }
+
+    /// The table a spec points at, out of `body`.
+    fn table(&self, spec: &Value, body: &str) -> Option<md::Table> {
+        let at = u(spec, "table", 0);
+        let mut tabs = md::tables(body);
+        if at >= tabs.len() {
+            self.miss(spec, format!("{}: {} table(s), but the config asks for table {at} (counted from 0)", place(spec), tabs.len()));
+            return None;
+        }
+        Some(tabs.swap_remove(at))
+    }
+
+    /// The date in a table cell. A date that is there but cannot be read is reported.
+    fn cell_date(&self, spec: &Value, cell: &str) -> Option<NaiveDate> {
+        let text = md::plain(cell);
+        let d = self.locale.first(&text, self.today);
+        if d.is_none() && self.locale.has_numeric(&text) {
+            self.warn(format!("{}: dates like {text:?} are not read; set date_order = \"dmy\" or \"mdy\" under [locale]", place(spec)));
+        }
+        d
+    }
+
+    /// (done, all) tasks of one note. The counts are kept between builds and read again
+    /// only when the file's time or size changes.
+    fn tasks(&self, rel: &str) -> (usize, usize) {
+        let stamp = self.vault.stamp(rel);
+        if let Some(st) = &stamp
+            && let Some(hit) = TASKS.with(|c| c.borrow().get(&st.0).filter(|(t, l, _)| (*t, *l) == (st.1, st.2)).map(|h| h.2))
+        {
+            return hit;
+        }
+        let n = self.vault.read(rel).map_or((0, 0), |t| count_tasks(&t));
+        if let Some((path, time, len)) = stamp {
+            TASKS.with(|c| c.borrow_mut().insert(path, (time, len, n)));
+        }
+        n
+    }
+
+    fn glob(&self, spec: &Value, pattern: &str) -> Result<Vec<String>, String> {
+        let mut found = self.vault.glob(pattern);
+        if found.is_empty() {
+            self.miss(spec, format!("no note matches {pattern:?}"));
+        }
+        if let Some(rx) = s(spec, "exclude").map(|p| self.re(p)).transpose()? {
+            found.retain(|rel| !rx.is_match(rel).unwrap_or(false));
+        }
+        Ok(found)
+    }
+}
+
+fn count_tasks(text: &str) -> (usize, usize) {
+    let items = md::checklist(text);
+    let live = items.iter().filter(|i| !i.dropped);
+    (live.clone().filter(|i| i.done).count(), live.count())
+}
+
+/// "File.md › Section", for messages.
+fn place(spec: &Value) -> String {
+    match s(spec, "section").filter(|x| !x.is_empty()) {
+        Some(sec) => format!("{} › {sec}", s(spec, "file").unwrap_or("?")),
+        None => s(spec, "file").unwrap_or("?").to_string(),
     }
 }
 
@@ -329,6 +442,9 @@ fn matches(ctx: &Ctx, spec: &Value) -> Result<(Vec<Hit>, Rc<Regex>), String> {
         let c = c.map_err(|e| e.to_string())?;
         hits.push(to_hit(&rx, &c));
     }
+    if hits.is_empty() {
+        ctx.miss(spec, format!("{}: nothing matches the pattern {pattern:?}", place(spec)));
+    }
     Ok((hits, rx))
 }
 
@@ -346,10 +462,12 @@ pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
     let Ok(rx) = ctx.re(s(daily, "entry").unwrap_or(DEFAULT_ENTRY)) else { return vec![] };
     let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
     let mut out = vec![];
+    let mut read = 0;
     for back in (0..=lookback(ctx.cfg)).rev() {
         let d = ctx.today - Duration::days(back);
         let rel = path.replace("{date}", &d.format(fmt).to_string());
         let Some(text) = ctx.vault.read(&rel) else { continue };
+        read += 1;
         for line in text.lines() {
             if let Some(h) = match_start(&rx, line) {
                 let time = h.get("time").unwrap_or("");
@@ -361,6 +479,11 @@ pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
                 });
             }
         }
+    }
+    if read == 0 {
+        ctx.warn(format!("[daily]: no note found at {path:?} for the last {} days", lookback(ctx.cfg)));
+    } else if out.is_empty() && s(daily, "entry").is_some() {
+        ctx.warn(format!("[daily]: no line of {read} daily notes matches the `entry` pattern"));
     }
     out
 }
@@ -402,7 +525,7 @@ pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
                 if row.len() <= dcol.max(vcol) {
                     continue;
                 }
-                let Some(d) = ctx.locale.first(&md::plain(&row[dcol]), ctx.today) else { continue };
+                let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
                 for raw in split_items(&row[vcol], s(src, "split").unwrap_or(" · ")) {
                     let (done, dropped) = classify(&raw);
                     out.push(PlanItem {
@@ -582,18 +705,17 @@ fn target_from(ctx: &Ctx, spec: &Value) -> Result<Option<f64>, String> {
 
 fn m_checklist(ctx: &Ctx, spec: &Value) -> MetricOut {
     // `glob` counts the tasks of many notes at once; `file` (+ `section`) reads one.
-    let items: Vec<md::CheckItem> = match s(spec, "glob") {
-        Some(g) => ctx.vault.glob(g).iter().filter_map(|rel| ctx.vault.read(rel)).flat_map(|t| md::checklist(&t)).collect(),
+    // Tasks that were given up count neither as done nor as open.
+    let (done, total) = match s(spec, "glob") {
+        Some(g) => ctx.glob(spec, g)?.iter().map(|rel| ctx.tasks(rel)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
         None => {
             let Some(body) = ctx.body(spec) else { return Ok(None) };
-            md::checklist(&body)
+            count_tasks(&body)
         }
     };
-    if items.is_empty() {
+    if total == 0 {
         return Ok(None);
     }
-    let done = items.iter().filter(|i| i.done).count();
-    let total = items.len();
     Ok(Some(json!({
         "value": done, "target": total, "pct": done as f64 / total as f64,
         "text": format!("{done}/{total} {}", s(spec, "unit").unwrap_or("done")).trim(),
@@ -630,19 +752,21 @@ fn m_range(ctx: &Ctx, spec: &Value) -> MetricOut {
 
 fn m_table(ctx: &Ctx, spec: &Value) -> MetricOut {
     let Some(body) = ctx.body(spec) else { return Ok(None) };
-    let tabs = md::tables(&body);
-    let Some(table) = tabs.get(u(spec, "table", 0)) else { return Ok(None) };
+    let Some(table) = ctx.table(spec, &body) else { return Ok(None) };
     let (col, dcol) = (u(spec, "value_col", 2), u(spec, "date_col", 0));
     // without a pattern: the first number in the cell
     let rx = ctx.re(s(spec, "pattern").unwrap_or(r"(?P<value>-?\d+(?:[.,]\d+)?)"))?;
     let mut series = vec![];
+    if table.len() > 1 && table.iter().all(|r| r.len() <= col) {
+        ctx.warn(format!("{}: the table has no column {col} (counted from 0)", place(spec)));
+    }
     for row in table.iter().skip(1) {
         if row.len() <= col {
             continue;
         }
         let v = search(&rx, &row[col]).and_then(|h| h.num("value"));
         let Some(v) = v else { continue };
-        let d = row.get(dcol).and_then(|c| ctx.locale.first(&md::plain(c), ctx.today));
+        let d = row.get(dcol).and_then(|c| ctx.cell_date(spec, c));
         series.push(json!({
             "x": d.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
             "y": v,
@@ -716,14 +840,13 @@ fn m_activity(ctx: &Ctx, spec: &Value) -> MetricOut {
     let mut seen: BTreeSet<NaiveDate> = BTreeSet::new();
     if s(spec, "file").is_some() {
         let Some(body) = ctx.body(spec) else { return Ok(None) };
-        let tabs = md::tables(&body);
-        let Some(table) = tabs.get(u(spec, "table", 0)) else { return Ok(None) };
+        let Some(table) = ctx.table(spec, &body) else { return Ok(None) };
         let dcol = u(spec, "date_col", 0);
         for row in table.iter().skip(1) {
             if rx.as_ref().is_some_and(|r| !r.is_match(&row.join(" | ")).unwrap_or(false)) {
                 continue;
             }
-            if let Some(d) = row.get(dcol).and_then(|c| ctx.locale.first(&md::plain(c), ctx.today)) {
+            if let Some(d) = row.get(dcol).and_then(|c| ctx.cell_date(spec, c)) {
                 seen.insert(d);
             }
         }
@@ -1000,18 +1123,18 @@ fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Res
             // One group with no heading of its own: leaves hang straight off the parent.
             let flat = groups.len() == 1 && groups[0].0 == parent_title;
             for (heading, items) in groups {
-                let done = items.iter().filter(|i| i.done).count();
-                let total = items.len();
+                let done = items.iter().filter(|i| i.done && !i.dropped).count();
+                let total = items.iter().filter(|i| !i.dropped).count();
                 let g = if flat { parent.to_string() } else { tree.add(Some(parent), obj(json!({
                     "title": PAREN.replace(&heading, "").to_string(), "note": file, "anchor": heading,
-                    "metric": { "value": done, "target": total, "pct": done as f64 / total as f64,
+                    "metric": { "value": done, "target": total, "pct": (total > 0).then(|| done as f64 / total as f64),
                                 "text": format!("{done}/{total}") },
                 }))) };
                 for item in items {
                     let title = short_title(&item.text, n(spec, "title_max").map(|v| v as usize));
                     tree.add(Some(&g), obj(json!({
-                        "title": title, "leaf": true, "done": item.done, "note": file,
-                        "line": item.line, "keywords": [leaf_keyword(&title)],
+                        "title": title, "leaf": true, "done": (!item.dropped).then_some(item.done), "note": file,
+                        "keywords": [leaf_keyword(&title)],
                     })));
                 }
             }
@@ -1049,13 +1172,9 @@ fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Res
             }
         }
         "files" => {
-            let exclude = s(spec, "exclude").map(|p| ctx.re(p)).transpose()?;
             static DATED: std::sync::LazyLock<regex::Regex> =
                 std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})\s*(.*)").unwrap());
-            for rel in ctx.vault.glob(s(spec, "glob").ok_or("missing glob")?) {
-                if exclude.as_ref().is_some_and(|e| e.is_match(&rel).unwrap_or(false)) {
-                    continue;
-                }
+            for rel in ctx.glob(spec, s(spec, "glob").ok_or("missing glob")?)? {
                 let stem = Path::new(&rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let (date, title) = match DATED.captures(&stem) {
                     Some(c) => (Some(c[1].to_string()), c[2].to_string()),
@@ -1071,8 +1190,7 @@ fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Res
         }
         "table" => {
             let Some(body) = ctx.body(spec) else { return Ok(()) };
-            let tabs = md::tables(&body);
-            let Some(table) = tabs.get(u(spec, "table", 0)) else { return Ok(()) };
+            let Some(table) = ctx.table(spec, &body) else { return Ok(()) };
             let (tcol, dcol) = (u(spec, "title_col", 1), u(spec, "detail_col", 2));
             for row in table.iter().skip(1) {
                 if row.len() <= tcol {
@@ -1197,6 +1315,9 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
             "keywords": spec.get("keywords").cloned().unwrap_or(json!([])), "icon": s(spec, "icon"),
             "calm": spec.get("calm").and_then(Value::as_bool).unwrap_or(false),
         })));
+        if let Some(note) = s(spec, "note").filter(|n| ctx.vault.read(n).is_none()) {
+            ctx.warn(format!("{note}: no such note (moved, renamed, or private)"));
+        }
         let m = metric(ctx, spec.get("metric"));
         if let Some(e) = m.get("error").and_then(Value::as_str) {
             problems.push(format!("node {title:?}: {e}"));
@@ -1316,7 +1437,7 @@ pub fn build_road(ctx: &Ctx) -> Vec<Value> {
                     && !f.is_match(&format!("{label} {date_text}")).unwrap_or(false) {
                         continue;
                     }
-                let Some(d) = ctx.locale.first(&date_text, ctx.today) else { continue };
+                let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
                 let head = match cut.as_ref().and_then(|c| c.find(&label).ok().flatten()) {
                     Some(m) => &label[..m.start()],
                     None => &label[..],
@@ -1353,8 +1474,57 @@ pub fn private(cfg: &Value) -> Vec<String> {
     list(cfg, "private").into_iter().filter_map(|v| v.as_str().map(String::from)).collect()
 }
 
+/// `only`: the folders and notes Atlas may read (empty: all but the private ones).
+pub fn only(cfg: &Value) -> Vec<String> {
+    list(cfg, "only").into_iter().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+/// The notes folder with the config's limits applied.
+pub fn vault_of(cfg: &Value) -> Vault {
+    Vault::new(Path::new(s(cfg, "vault").unwrap_or(".")), &private(cfg)).only(&only(cfg))
+}
+
 pub fn build(cfg: &Value, now: NaiveDateTime) -> Value {
-    build_in(cfg, now, Vault::new(Path::new(s(cfg, "vault").unwrap_or(".")), &private(cfg)))
+    build_in(cfg, now, vault_of(cfg))
+}
+
+/// Mistakes in the settings that decide what is read and who may see it. A misspelt
+/// `private` folder would otherwise be served without a word.
+fn settings_problems(cfg: &Value, vault: &Vault) -> Vec<String> {
+    let mut out = vec![];
+    const KNOWN: &[(&str, &[&str])] = &[
+        ("", &["title", "vault", "obsidian_vault", "private", "only", "server", "locale", "theme", "daily", "plan", "today", "road", "node"]),
+        ("server", &["port", "hosts", "key"]),
+        ("locale", &["months", "weekdays", "day_starts_at", "date_order"]),
+        ("theme", &["name", "follow"]),
+        ("daily", &["path", "date_format", "entry", "lookback_days"]),
+    ];
+    for (table, keys) in KNOWN {
+        let at = if table.is_empty() { cfg } else { &cfg[*table] };
+        for k in at.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| !keys.contains(&k.as_str())) {
+            out.push(if table.is_empty() { format!("unknown setting {k:?}") } else { format!("unknown setting {k:?} in [{table}]") });
+        }
+    }
+    if !vault.root.is_dir() {
+        out.push(format!("the notes folder {} does not exist", vault.root.display()));
+        return out;
+    }
+    for (key, paths) in [("private", private(cfg)), ("only", only(cfg))] {
+        if cfg.get(key).is_some_and(|v| !v.is_string() && !v.as_array().is_some_and(|a| a.iter().all(Value::is_string))) {
+            out.push(format!("{key} must be a list of folder names in quotes: it is not applied"));
+        }
+        for p in paths {
+            let rel = p.trim_start_matches('!').trim_matches('/');
+            if rel.is_empty() || !vault.root.join(rel).exists() {
+                let effect = if key == "private" { "so this entry hides nothing" } else { "so this entry adds nothing" };
+                out.push(format!("{key}: {p:?} is not in the notes folder, {effect}"));
+            }
+        }
+    }
+    if let Some(o) = cfg["locale"].get("date_order").filter(|o| !matches!(o.as_str(), Some("dmy" | "mdy"))) {
+        out.push(format!("[locale] date_order must be \"dmy\" or \"mdy\", not {o}"));
+    }
+    out
 }
 
 /// The logical day `now` belongs to under this config.
@@ -1367,15 +1537,18 @@ pub fn build_in(cfg: &Value, now: NaiveDateTime, vault: Vault) -> Value {
     let strings = |k: &str| -> Option<Vec<String>> {
         loc.get(k)?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
     };
-    let locale = Locale::new(strings("months"), strings("weekdays"));
+    let locale = Locale::new(strings("months"), strings("weekdays")).with_order(s(loc, "date_order"));
     let today = logical_today(now, n(loc, "day_starts_at").unwrap_or(5.0) as i64);
     let vault_name = vault.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![] };
+    let mut problems = settings_problems(cfg, &vault);
+    let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![], drift: RefCell::default() };
     ctx.entries = read_entries(&ctx);
     ctx.plan = read_plan(&ctx);
-    let (nodes, root, problems) = build_tree(&ctx);
+    let (nodes, root, bad_nodes) = build_tree(&ctx);
     let days = build_days(&ctx);
     let road = build_road(&ctx);
+    problems.extend(bad_nodes);
+    problems.extend(ctx.drift.take());
     json!({
         "title": s(cfg, "title").unwrap_or("Atlas"),
         "generated": now.format("%Y-%m-%dT%H:%M:%S").to_string(),

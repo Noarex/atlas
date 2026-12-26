@@ -50,6 +50,9 @@ impl Shared {
         {
             p.insert(0, json!(format!("config edit not applied, still using the last good one: {e}")));
         }
+        if let Some(p) = data["problems"].as_array_mut() {
+            p.extend(exposure(&cfg).into_iter().map(Value::from));
+        }
         // Keep a dated record of progress (not when the clock is pinned for a demo).
         let hfile = crate::history::path(&self.cfg_path);
         let mut hist = crate::history::load(&hfile);
@@ -82,7 +85,7 @@ impl Shared {
 
     fn vault(&self) -> model::Vault {
         let cfg = self.cfg.read().unwrap();
-        model::Vault::new(Path::new(s(&cfg, "vault").unwrap_or(".")), &model::private(&cfg))
+        model::vault_of(&cfg)
     }
 
     /// Wikilink target → note path (by file name or by path without `.md`).
@@ -196,6 +199,56 @@ fn watch(shared: Arc<Shared>) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ access
+/// What other devices can reach without a key. A VPN such as Tailscale (100.64.0.0/10,
+/// fd7a:115c:a1e0::/48) already decides who gets in; a home or public network does not.
+pub fn exposure(cfg: &Value) -> Vec<String> {
+    let key = s(&cfg["server"], "key").is_some_and(|k| !k.is_empty());
+    crate::spec::list(&cfg["server"], "hosts").into_iter().filter_map(Value::as_str).filter_map(|h| {
+        let open = || format!("[server] everyone on the network of {h} can read these notes; set key = \"…\" to ask for a password");
+        let Ok(ip) = h.trim_matches(['[', ']']).parse::<std::net::IpAddr>() else {
+            return (!key && h != "localhost").then(open);
+        };
+        if ip.is_unspecified() {
+            return Some(format!("[server] hosts: {h:?} listens everywhere but answers to no name; list the exact addresses instead"));
+        }
+        let vpn = match ip {
+            std::net::IpAddr::V4(v) => v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64,
+            std::net::IpAddr::V6(v) => v.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        };
+        (!key && !ip.is_loopback() && !vpn).then(open)
+    }).collect()
+}
+
+/// Equal without telling, through the time it takes, how much of it was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// Hex form of the key: safe in a cookie whatever characters it has.
+fn cookie_of(key: &str) -> String {
+    key.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+enum Access { Yes, SetCookie(String), No }
+
+/// With `[server] key` set, other devices need it once (`/?key=…`), then a cookie remembers.
+/// This computer needs none, unless the request was passed on by a proxy.
+fn access(shared: &Shared, req: &Request, q: &HashMap<String, String>) -> Access {
+    let cfg = shared.cfg.read().unwrap();
+    let Some(key) = s(&cfg["server"], "key").filter(|k| !k.is_empty()) else { return Access::Yes };
+    let head = |name: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string());
+    let passed_on = ["Forwarded", "X-Forwarded-For", "X-Real-IP", "Via"].iter().any(|h| head(h).is_some());
+    if req.remote_addr().is_some_and(|a| a.ip().is_loopback()) && !passed_on {
+        return Access::Yes;
+    }
+    let want = cookie_of(key);
+    if head("Cookie").is_some_and(|c| c.split(';').filter_map(|p| p.trim().strip_prefix("atlas_key=")).any(|v| same(v, &want))) {
+        return Access::Yes;
+    }
+    if q.get("key").is_some_and(|k| same(k, key)) { Access::SetCookie(want) } else { Access::No }
 }
 
 // ------------------------------------------------------------------ http
@@ -312,6 +365,18 @@ fn handle(shared: &Shared, req: Request) {
         return send(req, 405, "text/plain", b"read-only".to_vec(), &[]);
     }
     let (path, q) = query(req.url());
+    match access(shared, &req, &q) {
+        Access::Yes => {}
+        // On to the page without the key in its address.
+        Access::SetCookie(v) => {
+            let cookie = format!("atlas_key={v}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict");
+            return send(req, 303, "text/plain", vec![], &[("Set-Cookie", &cookie), ("Location", "/")]);
+        }
+        Access::No => {
+            std::thread::sleep(Duration::from_millis(500)); // guessing stays slow
+            return send(req, 401, "text/plain; charset=utf-8", b"This Atlas asks for its key: open /?key=<the key from [server] in atlas.toml>".to_vec(), &[]);
+        }
+    }
     match path.as_str() {
         "/api/ping" => send_json(req, 200, &json!({ "atlas": env!("CARGO_PKG_VERSION"), "config": config::config_id(&shared.cfg_path) })),
         "/api/data" => {
@@ -438,4 +503,18 @@ pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, St
         }
     }
     Ok(bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_addresses_are_reported() {
+        let n = |hosts: Value, key: Value| exposure(&json!({ "server": { "hosts": hosts, "key": key } })).len();
+        assert_eq!(n(json!(["127.0.0.1", "localhost", "[::1]", "100.101.2.3"]), Value::Null), 0);
+        assert_eq!(n(json!(["192.168.1.5", "100.200.2.3", "0.0.0.0", "mybox"]), Value::Null), 4);
+        assert_eq!(n(json!(["192.168.1.5", "mybox"]), json!("s3cret")), 0);
+        assert_eq!(n(json!(["0.0.0.0"]), json!("s3cret")), 1);
+    }
 }

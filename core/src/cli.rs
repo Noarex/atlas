@@ -11,7 +11,7 @@ const HELP: &str = "atlas: a read-only progress map for a folder of markdown not
 usage: atlas [serve|check|dump|init|backfill] [--config PATH]
 
   serve          start the local server (default)
-  check          print what Atlas reads from your notes, and any config problems
+  check          print what Atlas reads from your notes, and any config problems (then exit 1)
   dump           print the full JSON snapshot
   init [FOLDER]  write a starter config for a notes folder (default: your last
                  opened Obsidian vault); --force overwrites an existing config
@@ -100,8 +100,12 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         }
         "check" => {
-            check(&snapshot(&cfg, now));
-            0
+            let mut d = snapshot(&cfg, now);
+            if let Some(p) = d["problems"].as_array_mut() {
+                p.extend(server::exposure(&cfg).into_iter().map(Value::from));
+            }
+            check(&d);
+            i32::from(d["problems"].as_array().is_some_and(|p| !p.is_empty()))
         }
         _ => {
             eprintln!("{HELP}");

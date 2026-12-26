@@ -6,7 +6,13 @@ first start, `atlas init /path/to/notes` does the same from a terminal, and
 [`example/atlas.toml`](../example/atlas.toml) uses every feature against a made-up vault.
 Atlas reloads the file when you save it. If an edit does not parse, the last good
 config stays in use and the error is listed in the status line and under `c` (config).
-`atlas check` prints what it understood and lists problems.
+`atlas check` prints what it understood, lists problems and exits with 1 if there are any.
+
+The config points into your notes, so renaming a note, a heading or a table column can break a
+reference. Atlas reports each one (a missing note or heading, a pattern or `glob` that matches
+nothing, a column that is not there, a misspelt setting, a `private` folder that does not exist)
+in the status line, under `c` and in `atlas check`. If something is allowed to be missing, such as a
+folder you have not filled yet, put `optional = true` next to its `file` or `glob`.
 
 Paths inside the notes folder use `/` on every system. Patterns are regular
 expressions (Rust `regex` syntax plus look-around); write them in single quotes
@@ -20,17 +26,21 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 | `title` | window and page title |
 | `vault` | the notes folder; `~` and paths relative to the config file work |
 | `obsidian_vault` | vault name for "open in Obsidian" links (default: the folder name) |
-| `private` | folders Atlas never reads or serves, e.g. `["Journal", "Finance/Taxes"]`. `"!Journal/Plans.md"` makes an exception for one note or folder inside them |
+| `private` | folders Atlas never reads or serves, e.g. `["Journal", "Finance/Taxes"]`. `"!Journal/Plans.md"` makes an exception for one note or folder inside them. An entry that does not exist is reported, because it hides nothing |
+| `only` | the other way round: the only folders and notes Atlas may read, e.g. `["Projects", "Plan.md"]`. New folders stay out until you list them. `private` still applies inside them |
 
 ## `[server]`
 
 | key | default | meaning |
 |---|---|---|
 | `port` | `8790` | |
-| `hosts` | `["127.0.0.1"]` | addresses to listen on. Add a LAN or VPN address (Tailscale, say) to open Atlas on your phone. Requests for any other host name are refused. If an address is not up yet, Atlas retries every 30 s. |
+| `hosts` | `["127.0.0.1"]` | addresses to listen on. Add a LAN or VPN address (Tailscale, say) to open Atlas on your phone. Requests for any other host name are refused. If an address is not up yet, Atlas retries every 30 s. A change needs a restart. |
+| `key` | | a password for other devices. Each one opens `http://<address>:8790/?key=<key>` once and is remembered by a cookie. This computer itself needs none |
 
-The server only answers GET, never writes to the notes folder, and has no login: only
-list addresses you trust.
+The server only answers GET and never writes to the notes folder. Without a `key`, anyone who can
+reach a listed address can read the notes; Atlas reports that for every address that is not this
+computer or a Tailscale one. It speaks plain HTTP, so the key can be seen on the network it travels
+over: use a VPN outside your home.
 
 ## `[locale]`
 
@@ -39,8 +49,9 @@ list addresses you trust.
 | `day_starts_at` | `5` | hours after midnight that still belong to the previous day ("the day ends when you sleep") |
 | `months` | English | month names your notes use, January first, e.g. `["Oca", "Şub", ...]`; used to read dates like `4 Jan` |
 | `weekdays` | English | weekday names, Monday first |
+| `date_order` | | `"dmy"` or `"mdy"`: how to read dates written only in numbers, like `04/05/2027`. Without it Atlas does not guess; it reports them |
 
-Dates are found in text as `2027-01-04`, `4 Jan`, `4 Jan 2027` or `Jan 4`. A date without a year is taken as the nearest one.
+Dates are found in text as `2027-01-04`, `4 Jan`, `4 Jan 2027`, `Jan 4` or `January 4th, 2027` (month first: English names only). A date without a year is taken as the nearest one.
 
 ## `[theme]`
 
@@ -141,10 +152,14 @@ any kind whose text is shown as the small line under the value (for example the 
 score under a chapters-passed counter). Most kinds read `file` (+ optional `section`) and a
 `pattern` with named groups.
 
+`section` finds the heading with exactly that text, else the first one that starts with it. Tables,
+tasks and headings inside code blocks and comments (`<!-- -->`, `%% %%`) are not read; a `pattern`
+sees the note as it is written.
+
 | kind | reads | example |
 |---|---|---|
 | `counter` | `value` (and `target`) groups; with several matches `pick = "last"` (default), `"first"`, `"max"`, `"mean"` (average of all) or `"count"` (how many matches), or `order = ["week", "value"]` to take the highest by those groups. `target_pattern` reads the target from the same note (its `value` group), so a total kept in the note moves with it. A `week` group also draws a weekly history. | `pattern = 'W(?P<week>\d+): (?P<value>\d+)/(?P<target>\d+)'` → `3/8 blocks` |
-| `checklist` | `- [ ]` / `- [x]` items in `file` (+ `section`), or in every note matching `glob` | `glob = "Projects/**/*.md"` → `12/40 tasks` |
+| `checklist` | `- [ ]` / `- [x]` items in `file` (+ `section`), or in every note matching `glob` (`exclude`: a pattern for paths to leave out). Numbered and quoted tasks count too; a given-up task (`- [-]` or `~~struck~~`) is left out of the total | `glob = "Projects/**/*.md"` → `12/40 tasks` |
 | `range` | a `value` (and `date`) group; `start` and `target` in the config give the percent | `80.6 kg → 75 kg`, `5.6 kg to go`; with dates also a chart |
 | `table` | numbers in column `value_col` (default 2) of table `table` (default 0), dates in `date_col`; `pattern` with a `value` group picks the number out of the cell; `target`, `keep` (history length, 30). `aggregate = "mean"` with `last = 5` uses the average of the last rows and says whether it is rising | `74% (target 90%)` with a sparkline |
 | `latest` | the newest log line matching `pattern` (its `value` group, or the whole match); `strip` removes a pattern from it | `Spanish review round 13 ✓` |

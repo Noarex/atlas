@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0
+
+- Atlas tells you when the config and the notes no longer match: a renamed or missing note,
+  heading, table or column, a pattern or `glob` that matches nothing, a misspelt setting.
+  Before, that only showed as "no data". `atlas check` exits with 1 when there are problems.
+  `optional = true` keeps it quiet where something may be missing.
+- `[server] key`: a password for other devices. Atlas warns when an address is open to a
+  network without one.
+- `only`: list the folders Atlas may read, everything else stays out. A `private` entry that
+  does not exist is reported.
+- Notes are read more carefully. Fixed: tables and headings in code blocks, and tasks in `~~~`
+  blocks and comments, were counted; tables without outer pipes or inside quotes, and
+  numbered or quoted tasks, were missed; `section = "Week"` could pick "Week 10"; "2 marathons"
+  was read as 2 March; "Jan 4" was documented but not read.
+- Given-up tasks (`- [-]`, `~~struck~~`) no longer count as open.
+- `[locale] date_order` reads dates like `04/05/2027`; without it they are reported, not guessed.
+- The starter config leaves archives, templates and similar folders out of the task counts and
+  says that its percentages are a first sketch. `checklist` has `exclude`.
+- Saving a note in a large folder takes about half the work (4,000 notes: 126 → 56 ms).
+
 ## 0.4.0
 
 - Home steps through days: `←` `→` (or `h` `l`), the buttons, or a swipe. Past days show

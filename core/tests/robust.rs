@@ -132,3 +132,66 @@ fn linked_folders_are_followed_but_never_in_circles_or_outside() {
     symlink(&out.0, n.0.join("away")).unwrap();
     assert_eq!(n.vault(&[]).glob("**/*.md"), ["a/A.md", "a/to-b/B.md", "b/B.md", "b/to-a/A.md"]);
 }
+
+fn problems(d: &Value) -> String {
+    d["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_renamed_heading_file_or_table_is_reported() {
+    let n = Notes::new("drift");
+    n.put("S.md", "# Scores\n| date | n |\n|---|---|\n| 04/05/2027 | 5 |\n");
+    let one = |metric: Value| problems(&n.build(json!({ "node": [{ "title": "X", "metric": metric }] })));
+    for (metric, want) in [
+        (json!({ "kind": "checklist", "file": "Gone.md" }), "Gone.md: no such note"),
+        (json!({ "kind": "checklist", "file": "S.md", "section": "Points" }), "S.md: no heading that starts with \"Points\""),
+        (json!({ "kind": "table", "file": "S.md", "table": 1 }), "S.md: 1 table(s), but the config asks for table 1"),
+        (json!({ "kind": "table", "file": "S.md", "value_col": 5 }), "no column 5"),
+        (json!({ "kind": "table", "file": "S.md", "value_col": 1 }), "dates like \"04/05/2027\" are not read"),
+        (json!({ "kind": "counter", "file": "S.md", "pattern": r"left: (?P<value>\d+)" }), "nothing matches the pattern"),
+        (json!({ "kind": "checklist", "glob": "Work/**/*.md" }), "no note matches"),
+    ] {
+        let got = one(metric.clone());
+        assert!(got.contains(want), "wanted {want:?}, got {got:?}");
+        let mut quiet = metric;
+        quiet["optional"] = json!(true);
+        assert!(want.starts_with("no column") || want.starts_with("dates") || one(quiet).is_empty(), "optional: {want}");
+    }
+    assert_eq!(one(json!({ "kind": "table", "file": "S.md", "section": "Scores", "date_col": 1, "value_col": 1 })), "");
+    let d = n.build(json!({ "daily": { "path": "Log/{date}.md" }, "locale": { "date_order": "ymd" }, "privat": ["S.md"], "node": [{ "title": "X", "note": "N.md" }] }));
+    for want in ["[daily]: no note found", "date_order must be", "unknown setting \"privat\"", "N.md: no such note"] {
+        assert!(problems(&d).contains(want), "{want}: {}", problems(&d));
+    }
+}
+
+#[test]
+fn a_misspelt_private_folder_is_reported() {
+    let n = Notes::new("private");
+    n.put("Journal/a.md", "x").put("Work/b.md", "x");
+    assert_eq!(problems(&n.build(json!({ "private": ["Journal/", "!Journal/a.md"] }))), "");
+    let p = problems(&n.build(json!({ "private": ["Jornal"], "only": ["Wrok"] })));
+    assert!(p.contains("\"Jornal\" is not in the notes folder") && p.contains("\"Wrok\" is not"), "{p}");
+}
+
+#[test]
+fn only_reads_nothing_else() {
+    let n = Notes::new("only");
+    n.put("a/b/In.md", "x").put("a/Out.md", "x").put("New/Diary.md", "x").put("Plan.md", "x").put("a/b/secret/S.md", "x");
+    let v = n.vault(&["a/b/secret"]).only(&["a/b".into(), "Plan.md".into()]);
+    assert_eq!(v.glob("**/*.md"), ["Plan.md", "a/b/In.md"]);
+    assert!(v.read("New/Diary.md").is_none() && v.read("a/Out.md").is_none() && v.read("a/b/secret/S.md").is_none());
+    assert!(v.read("a/b/In.md").is_some());
+}
+
+#[test]
+fn counts_follow_the_file_and_skip_given_up_tasks() {
+    let n = Notes::new("counts");
+    n.put("W/a.md", "- [x] a\n- [-] b\n- [ ] ~~c~~\n- [ ] d\n").put("W/Archive/z.md", "- [ ] old\n");
+    let spec = json!({ "kind": "checklist", "glob": "W/**/*.md", "exclude": "(?i)archive/", "unit": "" });
+    assert_eq!(n.metric(spec.clone())["text"], "1/2");
+    n.put("W/a.md", "- [x] a\n- [-] b\n- [ ] ~~c~~\n- [x] d\n"); // same size, newer time
+    assert_eq!(n.metric(spec)["text"], "2/2");
+    let d = n.build(json!({ "node": [{ "title": "X", "children": { "kind": "checklist", "file": "W/a.md" } }] }));
+    let x = d["nodes"].as_object().unwrap();
+    assert_eq!((x["x"]["pct"].clone(), x["x/b"]["done"].clone()), (json!(1.0), Value::Null));
+}

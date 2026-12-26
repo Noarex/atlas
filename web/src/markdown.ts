@@ -4,6 +4,8 @@ import { esc, inline } from "./util";
 
 const LIST = /^\s*[-*+]\s+|^\s*\d+\.\s+/;
 
+const RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
 export function renderMd(src: string): string {
   let fm = "";
   if (src.startsWith("---")) {
@@ -16,10 +18,13 @@ export function renderMd(src: string): string {
   let i = 0;
   while (i < lines.length) {
     const l = lines[i];
-    if (/^\s*```/.test(l)) {
+    const fence = l.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
       const buf: string[] = [];
+      const mark = fence[1];
+      const closes = (x: string) => { const t = x.trim(); return t.length >= mark.length && t === mark[0].repeat(t.length); };
       i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      while (i < lines.length && !closes(lines[i])) buf.push(lines[i++]);
       i++;
       out.push(`<pre>${esc(buf.join("\n"))}</pre>`);
       continue;
@@ -31,11 +36,13 @@ export function renderMd(src: string): string {
       i++;
       continue;
     }
-    if (/^\s*\|/.test(l)) {
+    // A table may leave its outer pipes out; then the ruled line below the header tells.
+    if (/^\s*\|/.test(l) || (l.includes("|") && RULE.test(lines[i + 1] ?? "") && lines[i + 1].includes("|"))) {
       const rows: string[] = [];
-      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      const open = !/^\s*\|/.test(l);
+      while (i < lines.length && (open ? lines[i].includes("|") : /^\s*\|/.test(lines[i]))) rows.push(lines[i++]);
       const cells = (r: string) => r.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|(?![^[]*\]\])/).map(c => c.trim());
-      const body = rows.filter(r => !/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(r));
+      const body = rows.filter(r => !RULE.test(r));
       out.push(`<table>${body.map((r, j) => `<tr>${cells(r).map(c => j === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table>`);
       continue;
     }
@@ -43,12 +50,12 @@ export function renderMd(src: string): string {
       const items: { ind: number; task: string | null; text: string }[] = [];
       while (i < lines.length && (LIST.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
         const x = lines[i++];
-        const t = x.match(/^(\s*)(?:[-*+]|\d+\.)\s+(?:\[([ xX])\]\s+)?(.*)$/);
+        const t = x.match(/^(\s*)(?:[-*+]|\d+\.)\s+(?:\[([ xX/<>!?-])\]\s+)?(.*)$/);
         if (t) items.push({ ind: t[1].length, task: t[2] ?? null, text: t[3] });
         else items[items.length - 1].text += " " + x.trim();
       }
       out.push(`<ul>${items.map(it => {
-        const box = it.task == null ? "" : `<span class="${it.task === " " ? "muted" : "ok"}">[${it.task === " " ? " " : "x"}]</span> `;
+        const box = it.task == null ? "" : `<span class="${/x/i.test(it.task) ? "ok" : "muted"}">[${esc(it.task.toLowerCase())}]</span> `;
         return `<li class="${it.task != null ? "task" : ""}" style="margin-left:${it.ind}ch">${box}${inline(it.text)}</li>`;
       }).join("")}</ul>`);
       continue;

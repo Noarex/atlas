@@ -4,10 +4,12 @@
 
 use fancy_regex::Regex as FRegex;
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").unwrap());
-static CHECK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap());
+static CHECK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX/<>!?-])\]\s+(.*)$").unwrap());
+static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ {0,3}((?:> ?)+)").unwrap());
 static TABLE_SEP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$").unwrap());
 static WIKILINK: LazyLock<Regex> =
@@ -22,7 +24,7 @@ static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->")
 
 /// Split a leading `---` block into flat key/value pairs and the body.
 pub fn frontmatter(text: &str) -> (Vec<(String, String)>, &str) {
-    if !text.starts_with("---") {
+    if text.lines().next().is_none_or(|l| l.trim_end() != "---") {
         return (vec![], text);
     }
     let Some(end) = text[3..].find("\n---").map(|e| e + 3) else {
@@ -39,6 +41,81 @@ pub fn frontmatter(text: &str) -> (Vec<(String, String)>, &str) {
     (meta, body.trim_start_matches('\n'))
 }
 
+/// A line without its blockquote markers, and how many there were.
+fn unquote(line: &str) -> (usize, &str) {
+    match QUOTE.captures(line) {
+        Some(c) => (c[1].matches('>').count(), &line[c[0].len()..]),
+        None => (0, line),
+    }
+}
+
+/// The lines a reader sees as text: code blocks (``` and ~~~) and comments (`<!-- -->`,
+/// Obsidian's `%% %%`) become empty lines, so line numbers stay the same.
+pub fn visible(text: &str) -> Vec<Cow<'_, str>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<Cow<str>> = Vec::with_capacity(lines.len());
+    let mut fence: Option<(char, usize, usize)> = None; // character, length, quote depth
+    let mut until: Option<&str> = None; // the end mark of an open comment
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(end) = until {
+            out.push("".into());
+            if let Some(at) = line.find(end) {
+                until = None;
+                *out.last_mut().unwrap() = Cow::Borrowed(&line[at + end.len()..]);
+            }
+            continue;
+        }
+        let (depth, inner) = unquote(line);
+        let t = inner.trim();
+        let mark = t.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| t.chars().take_while(|c| *c == m).count());
+        if let Some((m, n, d)) = fence {
+            if depth >= d {
+                out.push("".into());
+                if mark == Some(m) && run >= n && t.len() == run {
+                    fence = None;
+                }
+                continue;
+            }
+            fence = None; // the quote the block was in has ended
+        }
+        if let Some(m) = mark.filter(|m| run >= 3 && !(*m == '`' && t[run..].contains('`'))) {
+            fence = Some((m, run, depth));
+            out.push("".into());
+            continue;
+        }
+        if !line.contains("<!--") && !line.contains("%%") {
+            out.push(Cow::Borrowed(line));
+            continue;
+        }
+        let mut rest = *line;
+        let mut kept = String::new();
+        // An opening mark without an end anywhere below is ordinary text.
+        while let Some((at, open, close)) = [("<!--", "-->"), ("%%", "%%")].into_iter()
+            .filter_map(|(o, c)| rest.find(o).map(|at| (at, o, c))).min()
+        {
+            let after = &rest[at + open.len()..];
+            let in_code = rest[..at].matches('`').count() % 2 == 1;
+            // Over several lines `%%` counts only at the start of a line.
+            let block = open == "<!--" || rest[..at].trim().is_empty() && kept.trim().is_empty();
+            if let Some(e) = after.find(close).filter(|_| !in_code) {
+                kept.push_str(&rest[..at]);
+                rest = &after[e + close.len()..];
+            } else if !in_code && block && lines[i + 1..].iter().any(|l| l.contains(close)) {
+                kept.push_str(&rest[..at]);
+                rest = "";
+                until = Some(close);
+            } else {
+                kept.push_str(&rest[..at + open.len()]);
+                rest = after;
+            }
+        }
+        kept.push_str(rest);
+        out.push(kept.into());
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct Section {
     pub level: usize,
@@ -50,19 +127,14 @@ pub struct Section {
 }
 
 /// Every heading with the line range of its content (until the next heading
-/// of the same or a higher level). Fenced code is skipped.
-pub fn sections(lines: &[&str]) -> Vec<Section> {
+/// of the same or a higher level). Code and comments are skipped.
+pub fn sections(text: &str) -> Vec<Section> {
+    let lines = visible(text);
     let mut found: Vec<(usize, String, usize)> = vec![];
-    let mut fence = false;
     for (i, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
-            continue;
-        }
-        if fence {
-            continue;
-        }
-        if let Some(c) = HEADING.captures(line) {
+        if line.starts_with('#')
+            && let Some(c) = HEADING.captures(line)
+        {
             found.push((c[1].len(), c[2].to_string(), i));
         }
     }
@@ -78,36 +150,38 @@ pub fn sections(lines: &[&str]) -> Vec<Section> {
     out
 }
 
-/// Text under the first heading whose plain title starts with `title`
-/// (case-insensitive). No title returns the whole text.
+/// Text under the heading `title` (case-insensitive): the heading with exactly that
+/// text, else the first one that starts with it. No title returns the whole text.
 pub fn section(text: &str, title: Option<&str>) -> Option<String> {
     let Some(title) = title.filter(|t| !t.is_empty()) else {
         return Some(text.to_string());
     };
     let want = title.to_lowercase();
-    let lines: Vec<&str> = text.lines().collect();
-    sections(&lines)
-        .into_iter()
-        .find(|s| plain(&s.title).to_lowercase().starts_with(&want))
-        .map(|s| lines[s.start..s.end].join("\n"))
+    let all: Vec<(String, Section)> = sections(text).into_iter().map(|s| (plain(&s.title).to_lowercase(), s)).collect();
+    let (_, s) = all.iter().find(|(t, _)| *t == want).or_else(|| all.iter().find(|(t, _)| t.starts_with(&want)))?;
+    Some(text.lines().skip(s.start).take(s.end - s.start).collect::<Vec<_>>().join("\n"))
 }
 
 pub type Table = Vec<Vec<String>>;
 
-/// Every pipe table as rows (header row first, separator removed).
-/// Cells keep their inline markdown.
+/// Every pipe table as rows (header row first, separator removed), also inside quotes
+/// and without the outer pipes. Cells keep their inline markdown.
 pub fn tables(text: &str) -> Vec<Table> {
+    let lines = visible(text);
+    let rows: Vec<&str> = lines.iter().map(|l| unquote(l).1.trim()).collect();
+    let is_sep = |s: &str| s.contains('|') && TABLE_SEP.is_match(s);
     let mut out = vec![];
     let mut current: Table = vec![];
-    for line in text.lines().chain(std::iter::once("")) {
-        let s = line.trim();
-        if s.starts_with('|') {
-            if TABLE_SEP.is_match(s) {
-                continue;
-            }
+    let mut ruled = false; // the separator row was seen: from here any line with a pipe is a row
+    for (i, s) in rows.iter().copied().chain(std::iter::once("")).enumerate() {
+        let next_is_sep = || rows.get(i + 1).is_some_and(|n| is_sep(n));
+        if is_sep(s) && !current.is_empty() {
+            ruled = true;
+        } else if s.starts_with('|') || s.contains('|') && (ruled || next_is_sep()) {
             current.push(split_row(s).into_iter().map(|c| c.trim().to_string()).collect());
         } else if !current.is_empty() {
             out.push(std::mem::take(&mut current));
+            ruled = false;
         }
     }
     out
@@ -117,7 +191,7 @@ pub fn tables(text: &str) -> Vec<Table> {
 fn split_row(row: &str) -> Vec<String> {
     let mut row = row.trim();
     row = row.strip_prefix('|').unwrap_or(row);
-    row = row.strip_suffix('|').unwrap_or(row);
+    row = row.strip_suffix('|').filter(|r| !r.ends_with('\\')).unwrap_or(row);
     let mut cells = vec![];
     let mut buf = String::new();
     let mut depth = 0usize;
@@ -156,24 +230,22 @@ fn split_row(row: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct CheckItem {
     pub done: bool,
+    /// given up: `- [-]`, or the whole text crossed out
+    pub dropped: bool,
     pub text: String,
-    pub line: usize,
     /// headings above the item
     pub path: Vec<String>,
 }
 
+/// Every task (`- [ ]`, `1. [x]`, also inside quotes and callouts). `x` is done, `-` is
+/// given up, any other mark is still open.
 pub fn checklist(text: &str) -> Vec<CheckItem> {
     let mut items = vec![];
     let mut stack: Vec<(usize, String)> = vec![];
-    let mut fenced = false;
-    for (i, line) in text.lines().enumerate() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        }
-        if fenced {
-            continue;
-        }
-        if let Some(h) = HEADING.captures(line) {
+    for line in &visible(text) {
+        if line.starts_with('#')
+            && let Some(h) = HEADING.captures(line)
+        {
             let level = h[1].len();
             while stack.last().is_some_and(|(l, _)| *l >= level) {
                 stack.pop();
@@ -181,11 +253,14 @@ pub fn checklist(text: &str) -> Vec<CheckItem> {
             stack.push((level, plain(&h[2])));
             continue;
         }
-        if let Some(m) = CHECK.captures(line) {
+        if !line.contains('[') {
+            continue;
+        }
+        if let Some(m) = CHECK.captures(unquote(line).1) {
             items.push(CheckItem {
-                done: &m[2] != " ",
-                text: m[3].trim().to_string(),
-                line: i,
+                done: matches!(&m[1], "x" | "X"),
+                dropped: &m[1] == "-" || struck(&m[2]),
+                text: m[2].trim().to_string(),
                 path: stack.iter().map(|(_, t)| t.clone()).collect(),
             });
         }
@@ -195,7 +270,6 @@ pub fn checklist(text: &str) -> Vec<CheckItem> {
 
 /// Inline markdown to readable plain text.
 pub fn plain(s: &str) -> String {
-    use std::borrow::Cow;
     // Each pattern needs a literal: without it the pass is skipped (most log text has none).
     let mut s = Cow::Borrowed(s);
     if s.contains("[[") {
@@ -275,6 +349,40 @@ mod tests {
         assert_eq!(items[0].path, vec!["Phase 1"]);
         assert!(items[0].done && !items[1].done);
         assert!(section(text, Some("missing")).is_none());
+    }
+
+    #[test]
+    fn code_and_comments_hold_no_data() {
+        let t = "- [x] a\n~~~\n- [x] no\n~~~\n````md\n```\n- [x] no\n```\n- [x] no\n````\n<!--\n- [x] no\n-->\n%%\n- [x] no\n%%\n- [ ] b <!-- note -->\n> ```\n> - [x] no\n- [ ] c\n`<!--` is text\n- [ ] 50%% d\n";
+        let got: Vec<String> = checklist(t).into_iter().map(|i| i.text).collect();
+        assert_eq!(got, ["a", "b", "c", "50%% d"]);
+        assert_eq!(visible(t).len(), t.lines().count());
+        assert!(section("```\n# A\n```\n<!--\n# A\n-->\n", Some("A")).is_none());
+        assert_eq!(tables("```\n| a |\n|---|\n| 9 |\n```\n| b |\n|---|\n| 1 |\n"), vec![vec![vec!["b"], vec!["1"]]]);
+    }
+
+    #[test]
+    fn task_forms() {
+        let t = "1. [x] numbered\n> [!todo] list\n> - [ ] quoted\n- [-] given up\n- [ ] ~~crossed out~~\n- [/] half\n- [a] not a task\n- [link](x) no\n";
+        let got: Vec<(String, bool, bool)> = checklist(t).into_iter().map(|i| (i.text, i.done, i.dropped)).collect();
+        let want = [("numbered", true, false), ("quoted", false, false), ("given up", false, true), ("~~crossed out~~", false, true), ("half", false, false)];
+        assert_eq!(got, want.map(|(t, a, b)| (t.to_string(), a, b)));
+    }
+
+    #[test]
+    fn uneven_tables() {
+        let rows = |t: &str| tables(t).into_iter().map(|t| t.into_iter().map(|r| r.join("/")).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(rows("d | n\n--- | ---\n1 | 2\n3 | 4\n\ntext | more\n"), [["d/n", "1/2", "3/4"]]);
+        assert_eq!(rows("| d | n |\n|---|---|\n1 | 2 |\n| 3 | 4\n"), [["d/n", "1/2", "3/4"]]);
+        assert_eq!(rows("> | d | n |\n> |---|---|\n> | 1 | a \\|\n"), [["d/n", "1/a |"]]);
+        assert_eq!(rows("| no | rule |\n| 1 | 2 |\n"), [["no/rule", "1/2"]]);
+    }
+
+    #[test]
+    fn the_exact_heading_wins() {
+        let t = "# Week 10\nold\n# Week\nnew\n# Weekend\nx";
+        assert_eq!(section(t, Some("week")).unwrap(), "new");
+        assert_eq!(section(t, Some("weeke")).unwrap(), "x");
     }
 
     #[test]

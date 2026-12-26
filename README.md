@@ -2,7 +2,9 @@
 
 An entirely vibe-coded read-only progress map for a folder of markdown notes (an Obsidian vault, say).
 You keep writing notes the way you already do. Atlas reads them, live, and shows
-where you stand: no second record to keep, no account, no network.
+where you stand: your notes stay the only record of your data, and there is no account and no cloud.
+What you do keep is one config file that says where each number lives in your notes; when a note or
+heading it names is renamed, Atlas says so.
 
 ![Home](docs/screenshots/home.png)
 
@@ -63,8 +65,11 @@ atlas dump            print the full JSON snapshot
 
 **On your phone:** add the computer's LAN or VPN address (Tailscale works well) to
 `[server] hosts`, run `atlas serve` (or the [user service](packaging/atlas.service)),
-open `http://<address>:8790`. The server only answers GET and only for the listed
-addresses, and never serves folders listed under `private`.
+open `http://<address>:8790`. Anyone who can reach that address can read the notes, so on
+a network you share with others also set `[server] key`: each device then opens
+`http://<address>:8790/?key=<your key>` once. The connection itself is plain HTTP; use a VPN
+outside your home. The server only answers GET and only for the listed addresses. It never
+serves folders listed under `private`; with `only` it serves nothing but the folders you list.
 
 ## Keys
 

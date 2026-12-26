@@ -115,6 +115,20 @@ fn walk(dir: &Path, depth: usize) -> Vec<PathBuf> {
     out
 }
 
+/// Folders whose tasks say nothing about progress: old, thrown away or not real work.
+const ASIDE: &str = "archive|archives|archived|trash|templates|template|attachments|assets|scratch|scratchpad|sandbox|drafts|inbox|someday|abandoned";
+
+/// Pattern for a path inside such a folder; Obsidian's own template folder is added.
+/// Numbered and marked names count too ("4 Archive", "99 - Templates", "_archive").
+fn aside(vault: &Path) -> String {
+    let own = std::fs::read_to_string(vault.join(".obsidian/templates.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|j| j["folder"].as_str().map(|f| f.trim_matches('/').to_string()))
+        .filter(|f| !f.is_empty() && !f.contains('\''));
+    let own = own.map(|f| format!("|^{}/", regex::escape(&f))).unwrap_or_default();
+    format!(r"(?i)(^|/)[\d\W_]*({ASIDE})/{own}")
+}
+
 fn q(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -131,10 +145,13 @@ pub fn starter(vault: &Path) -> String {
     if is_obsidian {
         t += &format!("obsidian_vault = {}        # \"open in Obsidian\" links\n", q(&name));
     }
-    t += "private = []                  # folders Atlas must never read, e.g. [\"Journal\"]\n\n";
-    t += "[server]\nhosts = [\"127.0.0.1\"]        # add a LAN/VPN address to open Atlas on your phone\nport = 8790\n\n";
+    t += "private = []                  # folders Atlas must never read, e.g. [\"Journal\"]\n";
+    t += "# only = [\"Courses\"]         # or the other way round: read nothing but these\n\n";
+    t += "[server]\nhosts = [\"127.0.0.1\"]        # add a VPN/LAN address to open Atlas on your phone\nport = 8790\n";
+    t += "# key = \"...\"                # asked once on every other device; set it for a LAN address\n\n";
     t += "[locale]\nday_starts_at = 5             # 00:00-04:59 still counts as the previous day\n";
-    t += "# months = [\"Jan\", \"Feb\", ...]  # month names your notes use, if not English\n\n";
+    t += "# months = [\"Jan\", \"Feb\", ...]  # month names your notes use, if not English\n";
+    t += "# date_order = \"dmy\"         # how to read 04/05/2027: \"dmy\" or \"mdy\"\n\n";
     t += "[theme]\nname = \"gruvbox\"              # gruvbox | slate | nord\n\n";
     let daily_dir = daily.as_ref().map(|(d, _)| d.clone());
     match &daily {
@@ -156,8 +173,13 @@ pub fn starter(vault: &Path) -> String {
     t += "# Dates on the road:\n";
     t += "# [[road.milestone]]\n# date = \"2027-06-30\"\n# label = \"Thesis handed in\"\n\n";
     t += "# ------------------------------------------------------------------ tree\n";
-    t += "# One node per top folder; the percent is ticked tasks (- [x]) out of all tasks.\n";
-    t += "# Add [node.metric] of kind counter / range / table / latest / countdown for real goals.\n\n";
+    t += "# A first sketch: one node per top folder, and its percent is only ticked tasks (- [x])\n";
+    t += "# out of all tasks. For a real goal, point [node.metric] at what you measure: kind counter /\n";
+    t += "# range / table / latest / countdown / composite.\n";
+    t += "# `exclude` leaves out tasks in archives, templates and the like. Given-up tasks (- [-],\n";
+    t += "# or crossed out) are never counted.\n\n";
+    let aside = aside(vault);
+    let skip = regex::Regex::new(&aside).ok();
     t += &format!("[[node]]\nid = \"root\"\ntitle = {}\n", q(&name));
     let mut folders: Vec<String> = std::fs::read_dir(vault)
         .into_iter()
@@ -169,6 +191,11 @@ pub fn starter(vault: &Path) -> String {
         .filter(|n| !walk(&vault.join(n), 4).is_empty())
         .collect();
     folders.sort_by_key(|f| f.to_lowercase());
+    let (left_out, folders): (Vec<String>, Vec<String>) =
+        folders.into_iter().partition(|f| skip.as_ref().is_some_and(|r| r.is_match(&format!("{f}/"))));
+    if !left_out.is_empty() {
+        t += &format!("\n# Left out: {}\n", left_out.join(", ").replace(['\n', '\r'], " "));
+    }
     let mut used = vec!["root".to_string()];
     for f in folders {
         let mut id = crate::model::slug(&f);
@@ -178,7 +205,7 @@ pub fn starter(vault: &Path) -> String {
         used.push(id.clone());
         let g = f.replace('[', "[[]").replace('*', "[*]").replace('?', "[?]");
         t += &format!("\n[[node]]\nid = {}\nparent = \"root\"\ntitle = {}\nkeywords = [{}]\n", q(&id), q(&f), q(&f));
-        t += &format!("[node.metric]\nkind = \"checklist\"\nglob = {}\nunit = \"tasks\"\n", q(&format!("{g}/**/*.md")));
+        t += &format!("[node.metric]\nkind = \"checklist\"\nglob = {}\nexclude = '{aside}'\nunit = \"tasks\"\n", q(&format!("{g}/**/*.md")));
         t += &format!("[node.children]\nkind = \"files\"\nglob = {}\n", q(&format!("{g}/*.md")));
     }
     t
@@ -212,6 +239,27 @@ mod tests {
         assert_eq!(moment_to_strftime("YYYY/MM/DD dddd"), "%Y/%m/%d %A");
         assert_eq!(moment_to_strftime("[Week] ww, YYYY"), "Week %V, %Y");
         assert_eq!(moment_to_strftime("DD.MM.YY"), "%d.%m.%y");
+    }
+
+    #[test]
+    fn starter_leaves_archives_and_templates_out() {
+        let v = std::env::temp_dir().join(format!("atlas-init-{}", std::process::id()));
+        for f in ["Work/a.md", "Work/Archive/old.md", "4 Archive/x.md", "Meta/Forms/f.md", "Drafting/d.md"] {
+            let p = v.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "- [x] t\n").unwrap();
+        }
+        std::fs::create_dir_all(v.join(".obsidian")).unwrap();
+        std::fs::write(v.join(".obsidian/templates.json"), r#"{"folder":"Meta/Forms"}"#).unwrap();
+        let text = starter(&v);
+        let mut cfg: Value = serde_json::to_value(toml::from_str::<toml::Value>(&text).unwrap()).unwrap();
+        cfg["vault"] = Value::from(v.to_str().unwrap());
+        let d = crate::model::build(&cfg, crate::now());
+        std::fs::remove_dir_all(&v).unwrap();
+        let got: Vec<(&str, &str)> = d["nodes"].as_object().unwrap().values().filter(|n| n["leaf"] != true)
+            .map(|n| (n["title"].as_str().unwrap(), n["metric"]["text"].as_str().unwrap_or("-"))).skip(1).collect();
+        assert_eq!(got, [("Drafting", "1/1 tasks"), ("Meta", "-"), ("Work", "1/1 tasks")], "{text}");
+        assert!(text.contains("# Left out: 4 Archive"));
     }
 
     #[test]
