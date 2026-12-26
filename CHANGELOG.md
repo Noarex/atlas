@@ -12,7 +12,7 @@
   `table` can average the last rows and tell whether they are rising.
 - `private` accepts exceptions: `"!Folder/Note.md"`.
 - Rebuilds take about a quarter less time from a cold start, and less again while running.
-  Phones get the data compressed (569 KB becomes about 160 KB on a large map).
+  Phones get the data compressed (about a third of the size on a large map).
 - Fixed: a bad `date_format` or day count in the config could stop live updates until a
   restart; frequent writes in ignored folders could delay the minute check (new day, theme);
   folders linked in a circle hung the server; notes with Windows line ends or a BOM were

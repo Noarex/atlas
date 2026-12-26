@@ -858,7 +858,7 @@ fn m_composite(ctx: &Ctx, spec: &Value) -> MetricOut {
     // one lucky part would speak for the whole goal.
     let all: f64 = list(spec, "part").iter().map(|p| n(p, "weight").filter(|w| *w >= 0.0).unwrap_or(1.0)).sum();
     let enough = all > 0.0 && wsum / all >= n(spec, "min_coverage").unwrap_or(0.5) - 1e-9;
-    let total = (wsum > 0.0 && enough).then(|| sum / wsum);
+    let total = (wsum > 0.0 && enough).then_some(sum / wsum);
     let short = |p: &Value| match p["text"].as_str() {
         Some(t) => format!("{} {t}", p["name"].as_str().unwrap_or("")).trim().to_string(),
         None => format!("{} no data", p["name"].as_str().unwrap_or("")).trim().to_string(),
