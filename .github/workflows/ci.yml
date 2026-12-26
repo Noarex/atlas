@@ -20,6 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: npm --prefix web ci && npm --prefix web run build
+      - run: npm --prefix web test
       - run: cargo test -p atlas
       - name: example vault
         shell: bash

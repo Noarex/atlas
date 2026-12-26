@@ -42,7 +42,16 @@ export function bar(p: number | null | undefined, w = 10, calm = false): string 
 }
 
 export function pct(p: number | null | undefined, calm = false): string {
-  return `<span class="pct" style="--c:${color(p, calm)}">${p == null ? "–" : Math.round(p * 100) + "%"}</span>`;
+  return `<span class="pct" style="--c:${color(p, calm)}">${p == null ? "–" : whole(p) + "%"}</span>`;
+}
+
+/** Whole percent; 100 only when it is really all done. */
+export const whole = (p: number) => p < 1 ? Math.min(99, Math.round(p * 100)) : Math.round(p * 100);
+
+/** What a node's percent leaves out: sources that are gone, parts without data. */
+export function gaps(n: { lost?: boolean; measured?: [number, number] }, below = false): string {
+  const parts = n.measured ? `${n.measured[0]} of ${n.measured[1]} parts have data` : "";
+  return [n.lost ? "source missing, see problems" : below ? "a source below is missing" : "", parts].filter(Boolean).join(" · ");
 }
 
 export function parseISO(s: string): Date {

@@ -9,6 +9,7 @@
 use crate::{config, model, spec::s};
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub type History = Map<String, Value>;
@@ -52,12 +53,41 @@ fn round(v: f64, k: f64) -> Value {
     json!((v * k).round() / k)
 }
 
-/// What one snapshot contributes to the history: each measured node's progress.
-pub fn record(data: &Value) -> Map<String, Value> {
+/// Nodes whose number cannot be trusted now: they were measured before, but their source is
+/// gone (renamed note, changed heading), and every node above that averages over them. Without
+/// the lost part a goal would seem to jump up.
+fn unsure(nodes: &Map<String, Value>, past: &History, date: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let measured = |id: &str| past.iter().any(|(d, day)| d.as_str() <= date && day.get(id).is_some_and(|r| r[0].is_number()));
+    for (id, _) in nodes.iter().filter(|(id, n)| n["lost"] == true && measured(id)) {
+        let mut at = id.as_str();
+        out.insert(id.clone());
+        while let Some(up) = nodes[at]["parent"].as_str() {
+            let p = &nodes[up];
+            if p["metric"]["pct"].is_number() || nodes[at]["calm"] == true && p["calm"] != true {
+                break; // the parent's number does not depend on this one
+            }
+            out.insert(up.to_string());
+            at = up;
+        }
+    }
+    out
+}
+
+/// What one snapshot contributes to the history of `date`: each measured node's progress.
+/// A node that just lost its source keeps what that day already had, or stays a gap.
+pub fn record(data: &Value, past: &History, date: &str) -> Map<String, Value> {
     let mut day = Map::new();
+    let unsure = data["nodes"].as_object().map(|n| unsure(n, past, date)).unwrap_or_default();
     for (id, n) in data["nodes"].as_object().into_iter().flatten() {
         if n["leaf"] == true {
             continue; // single steps are done or not: their parent carries the trend
+        }
+        if unsure.contains(id) {
+            if let Some(row) = past.get(date).and_then(|d| d.get(id)) {
+                day.insert(id.clone(), row.clone());
+            }
+            continue;
         }
         let m = &n["metric"];
         let pct = n["pct"].as_f64();
@@ -114,7 +144,8 @@ pub fn backfill(cfg: &Value, cfg_path: &Path, days: Option<i64>, force: bool) ->
         let at = end - Duration::minutes(1);
         if let Some(rev) = model::commit_before(&root, end) {
             let vault = model::Vault::at_commit(&root, &private, &rev)?.only(&model::only(cfg));
-            if put(&mut h, &key, record(&model::build_in(cfg, at, vault))) {
+            let day = record(&model::build_in(cfg, at, vault), &h, &key);
+            if put(&mut h, &key, day) {
                 filled += 1;
             }
             eprint!("\rbackfill {key}");

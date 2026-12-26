@@ -15,7 +15,7 @@ heading it names is renamed, Atlas says so.
 - **Progress**: one card per measured thing. Open one to see how the number is calculated and how it
   moved over a day, week, month, year or all time.
 
-If something cannot be read it says `no data`, never `0`. There are no streak counters.
+If something cannot be read it says `no data`, never `0`. A percent that leaves something out says so. There are no streak counters.
 Atlas never writes to your notes, unless you let it tick tasks (`edit = true`, off by default):
 then it changes the one character between the brackets of that `- [ ]` line.
 

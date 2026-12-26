@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.1
+
+- A percent says what it leaves out: "1 of 2 parts have data", or "source missing" when a note
+  or heading is gone. The progress history no longer records the jump that a lost source causes.
+- Ordinary daily notes fill the log: every plain list item counts, with or without a time.
+  Before, only lines like `- (08:15) text` did. To keep it that way, set `[daily] entry` (see
+  `docs/config.md`). `[daily] optional = true` silences the warning about an empty log.
+- Log lines land on the right step: keywords match whole words and numbers, and steps whose
+  titles begin alike are told apart.
+- Dates and tables inside code blocks are no longer read as plans, and month names are only
+  read when they stand on their own ("2 temel" is not 2 July).
+- A misspelt setting inside a node, metric, plan or road entry is reported, and so is a metric
+  without a `file`.
+- 99.9% is shown as 99%, never as 100%.
+- Less work in the background: with 4,000 notes and four of them changing every second, Atlas
+  uses about 7% of one core (0.5.0: 9%, 0.4.0: 25%).
+- The web code has tests too, and `model.rs` is split into reading, metrics and tree.
+
 ## 0.5.0
 
 - Atlas tells you when the config and the notes no longer match: a renamed or missing note,

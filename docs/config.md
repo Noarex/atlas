@@ -69,17 +69,30 @@ Dates are found in text as `2027-01-04`, `4 Jan`, `4 Jan 2027`, `Jan 4` or `Janu
 | `date_format` | `%Y-%m-%d` | how `{date}` is written ([strftime](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)); `atlas init` converts Obsidian's format |
 | `lookback_days` | `21` | how many days of log to read |
 | `tasks` | `true` | show the tasks (`- [ ]`) of the day's note in that day's plan on Home; `false` leaves them out |
-| `entry` | see below | pattern for one log line, with `time` and `text` groups |
+| `optional` | `false` | `true`: no warning when there are no daily notes, or no log lines in them |
+| `entry` | see below | pattern for one log line, with `text` and optionally `time` groups |
 
-The default `entry` reads list items that start with a time in parentheses:
+By default every plain list item of a daily note is a log line, with or without a time:
 
 ```markdown
-- (08:15) Woke up, walk 20 min
+- Read chapter 3
+- 08:15 Woke up, walk 20 min
 - (10:35) Physics block closed (65 min)
 ```
 
+Tasks (they belong to the plan), items that are only a link, code blocks and frontmatter are
+skipped. If your daily notes hold lists that are not a log, keep to lines with a time:
+
+```toml
+[daily]
+entry = '^\s*[-*+]\s+\((?P<time>\d{1,2}:\d{2})\)\s*(?P<text>.+)$'
+```
+
 Log lines feed Home's log, `[[today.checks]]`, `latest` metrics, and the "what
-happened" list of every tree node whose `keywords` appear in the line.
+happened" list of every tree node whose `keywords` appear in the line. A keyword has to begin
+where a word begins (`art` is not in "started"), and `13.2` is not in "13.25". Steps found in a
+note look for their own title: its section number, or its first telling words. Two steps that
+would look for the same words use their full titles.
 
 ## `[[plan]]`: what is planned
 
@@ -210,6 +223,11 @@ target = 10
 A part is any metric with a `name` and a `weight` (default 1; `0` shows it without counting
 it). A part without data is left out of the average instead of counting as 0. Progress shows
 every part with its own bar and chart.
+
+The same goes for a node that averages the nodes below it, and the page says so: "2 of 3 parts
+have data". When a source that had data disappears (a renamed note or heading), the node is
+marked "source missing" and the progress history keeps its last value for that day or leaves a
+gap, so a lost low number never shows up as progress.
 
 ### Progress over time
 

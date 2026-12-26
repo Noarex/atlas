@@ -1,7 +1,7 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
 import type { Data, DayView, History, Metric, Milestone, Node, Part, PlanEntry, Point, Today } from "./types";
-import { tick, $, $$, DAYS, MONTHS, bar, color, dlabel, esc, inline, norm, parseISO, pct, rel } from "./util";
+import { tick, $, $$, DAYS, MONTHS, bar, color, dlabel, esc, gaps, inline, norm, parseISO, pct, rel, whole } from "./util";
 
 type View = "home" | "tree" | "road" | "progress";
 type Tab = "overview" | "note";
@@ -391,14 +391,22 @@ function tree(): string {
     const has = n.children.length > 0;
     const tog = has ? (S.open.has(r.id) ? "▾" : "▸") : n.leaf ? (n.done === true ? "✓" : "·") : " ";
     const mt = n.metric && !n.metric.error && n.metric.text ? `<span class="mtxt">${esc(n.metric.text)}</span>` : "";
+    const gap = n.lost ? '<span class="mtxt warn">source missing</span>' : n.measured ? `<span class="mtxt ${lostBelow(n) ? "warn" : ""}" title="${esc(gaps(n, lostBelow(n)))}">${n.measured.join("/")} with data</span>` : "";
     const more = has && !S.open.has(r.id) ? `<span class="mtxt">+${n.size - 1}</span>` : "";
     return `<div class="row ${n.leaf ? "leaf" : ""} ${n.leaf && n.done ? "done" : ""} ${r.id === S.sel ? "sel" : ""}" data-sel="${esc(r.id)}">
       <span class="lead">${r.lead}<span class="tog">${tog}</span></span>
-      <span class="title">${esc(n.title)}${mt}${more}</span><span>${bar(n.pct, 10, n.calm)} ${pct(n.pct, n.calm)}</span></div>`;
+      <span class="title">${esc(n.title)}${mt}${gap}${more}</span><span>${bar(n.pct, 10, n.calm)} ${pct(n.pct, n.calm)}</span></div>`;
   }).join("");
   return `<div class="tree-wrap"><section class="panel tree"><h2>tree <b>${Object.keys(D().nodes).length}</b> nodes<span class="spacer"></span><span>h/l fold · j/k move</span></h2>${rows}</section>
     <section class="panel detail">${detail(N(S.sel))}</section></div>`;
 }
+
+/** A source somewhere below is gone: the percent above it may look better than it is. */
+const lostBelow = (n: Node): boolean => n.children.some(k => N(k).lost || lostBelow(N(k)));
+const gapNote = (n: Node) => {
+  const below = lostBelow(n), g = gaps(n, below);
+  return g ? ` <span class="${n.lost || below ? "warn" : "muted"}">${esc(g)}</span>` : "";
+};
 
 function detail(n: Node | undefined): string {
   if (!n) return "";
@@ -412,7 +420,7 @@ function detail(n: Node | undefined): string {
       ${S.view === "progress" ? `<a class="btn" data-totree="${esc(n.id)}">show in tree →</a> <a class="btn" data-view="progress">close</a>` : ""}</div>`;
   const state = n.leaf && n.done != null ? (n.done ? ' <span class="ok">done</span>' : ' <span class="warn">open</span>') : "";
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
-    <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">average of ${n.children.length} parts</span>` : mtext(m)}${state}</div>
+    <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">${n.measured ? "" : `average of ${n.children.length} parts`}</span>` : mtext(m)}${gapNote(n)}${state}</div>
     ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}
     ${m?.series && !m.parts ? spark(m) : ""}${tabs}`;
   if (S.tab === "note" && note) return head + `<div class="note" id="note" data-path="${esc(note)}">loading ${esc(note)}…</div>`;
@@ -667,7 +675,7 @@ function progress(): string {
   let html = `<div class="prog-wrap ${sel ? "has-sel" : ""}"><div class="grid cards">`;
   for (const aid of root.children) {
     const area = N(aid);
-    html += `<div class="area-title">${esc(area.title)} <span class="muted">${area.pct == null ? "no data" : Math.round(area.pct * 100) + "%"}</span></div>`;
+    html += `<div class="area-title">${esc(area.title)} <span class="muted">${area.pct == null ? (area.lost ? "" : "no data") : whole(area.pct) + "%"}</span>${gapNote(area)}</div>`;
     if (area.metric) html += card(area);
     const walk = (id: string) => {
       const n = N(id);
@@ -686,10 +694,10 @@ function progress(): string {
 function card(n: Node): string {
   const m = n.metric;
   const path = ancestors(n.id).slice(1).map(a => a.title).join(" / ");
-  const big = m && !m.error ? esc(m.text ?? "") : n.pct != null ? Math.round(n.pct * 100) + "%" : '<span class="nodata">no data</span>';
+  const big = m && !m.error ? esc(m.text ?? "") : n.pct != null ? whole(n.pct) + "%" : '<span class="nodata">no data</span>';
   return `<section class="panel card ${n.id === S.psel ? "sel" : ""}" data-node="${esc(n.id)}" style="--c:${color(n.pct, n.calm)}">
     <div class="path">${esc(path)}</div><div><b>${esc(n.title)}</b> ${m?.label ? `<span class="muted">· ${esc(m.label)}</span>` : ""}</div>
-    <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}</div>
+    <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}${gapNote(n)}</div>
     ${m?.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}${m?.series ? spark(m) : ""}</section>`;
 }
 

@@ -157,12 +157,12 @@ pub fn starter(vault: &Path) -> String {
     match &daily {
         Some((dir, fmt)) => {
             let path = if dir.is_empty() { "{date}.md".to_string() } else { format!("{dir}/{{date}}.md") };
-            t += "# Daily notes: lines like \"- (14:05) Read 20 pages\" become the log on Home.\n";
+            t += "# Daily notes: list items (\"- read 20 pages\", \"- 14:05 read 20 pages\") become the log.\n";
             t += &format!("[daily]\npath = {}\ndate_format = {}\nlookback_days = 28\n", q(&path), q(fmt));
-            t += "# entry = '^\\s*[-*]\\s+\\((?P<time>\\d{1,2}:\\d{2})\\)\\s*(?P<text>.+)$'   # your own log line pattern\n\n";
+            t += "# entry = '^- \\((?P<time>\\d{1,2}:\\d{2})\\) (?P<text>.+)$'   # your own pattern, here only \"- (14:05) text\"\n\n";
         }
         None => {
-            t += "# Daily notes: lines like \"- (14:05) Read 20 pages\" become the log on Home.\n";
+            t += "# Daily notes: list items (\"- read 20 pages\", \"- 14:05 read 20 pages\") become the log.\n";
             t += "# [daily]\n# path = \"Daily/{date}.md\"\n# date_format = \"%Y-%m-%d\"\n\n";
         }
     }

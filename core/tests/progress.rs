@@ -144,9 +144,10 @@ fn history_round_trip_and_unreadable_file() {
     let data = json!({ "nodes": { "a": { "pct": 0.5, "metric": { "value": 5, "parts": [{ "name": "x", "pct": 0.25 }, { "name": "none", "pct": null }] } },
                                   "step": { "leaf": true, "pct": 1.0 }, "empty": { "pct": null, "metric": null } } });
     let mut h = history::load(&file);
-    assert!(history::put(&mut h, "2027-01-02", history::record(&data)));
-    assert!(!history::put(&mut h, "2027-01-02", history::record(&data)), "same day, same values: nothing to write");
-    assert!(history::put(&mut h, "2027-01-01", history::record(&data)));
+    let put = |h: &mut history::History, d: &str, data: &serde_json::Value| { let day = history::record(data, h, d); history::put(h, d, day) };
+    assert!(put(&mut h, "2027-01-02", &data));
+    assert!(!put(&mut h, "2027-01-02", &data), "same day, same values: nothing to write");
+    assert!(put(&mut h, "2027-01-01", &data));
     history::save(&file, &h).unwrap();
     let back = history::load(&file);
     assert_eq!(back.keys().collect::<Vec<_>>(), ["2027-01-01", "2027-01-02"]);

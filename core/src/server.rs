@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Request, Response};
@@ -23,6 +24,22 @@ pub struct Shared {
     /// Why the last config edit was not applied (the previous config stays in use).
     cfg_error: Mutex<Option<String>>,
     history_saved: Mutex<Option<Instant>>,
+    kept: Mutex<Kept>,
+    unsaved: AtomicBool,
+}
+
+/// The progress history in memory, read again only when the file was written by someone else
+/// (`atlas backfill`), and turned into bytes only when it changed.
+#[derive(Default)]
+struct Kept {
+    stamp: Option<(std::time::SystemTime, u64)>,
+    all: crate::history::History,
+    bytes: Arc<Vec<u8>>,
+}
+
+fn stamp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = p.metadata().ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 #[derive(Default)]
@@ -56,20 +73,47 @@ impl Shared {
         }
         // Keep a dated record of progress (not when the clock is pinned for a demo).
         let hfile = crate::history::path(&self.cfg_path);
-        let mut hist = crate::history::load(&hfile);
-        if std::env::var_os("ATLAS_NOW").is_none()
-            && let Some(date) = data["today"]["date"].as_str().map(String::from)
-            && crate::history::put(&mut hist, &date, crate::history::record(&data))
+        let mut kept = self.kept.lock().unwrap();
+        let mut changed = false;
+        let now_at = stamp(&hfile);
+        if kept.bytes.is_empty() || now_at != kept.stamp {
+            // Today's record from memory may be newer than the file (it is saved every 30 s).
+            let last = kept.all.iter().next_back().map(|(d, v)| (d.clone(), v.clone()));
+            kept.all = crate::history::load(&hfile);
+            kept.stamp = now_at;
+            if let Some((d, v)) = last && kept.all.contains_key(&d) {
+                kept.all.insert(d, v);
+            }
+            changed = true;
+        }
+        if std::env::var_os("ATLAS_NOW").is_none() && let Some(date) = data["today"]["date"].as_str().map(String::from) {
+            let day = crate::history::record(&data, &kept.all, &date);
+            if crate::history::put(&mut kept.all, &date, day) {
+                changed = true;
+                self.unsaved.store(true, Ordering::Relaxed);
+            }
             // The whole file is written each time, so not on every keystroke or synced note:
             // a skipped save is made up by a later rebuild (there is one every minute).
-            && self.may_save_history()
-            && let Err(e) = crate::history::save(&hfile, &hist)
-            && let Some(p) = data["problems"].as_array_mut()
-        {
-            p.push(json!(format!("cannot write the progress history: {e}")));
+            if self.unsaved.load(Ordering::Relaxed) && self.may_save_history() {
+                match crate::history::save(&hfile, &kept.all) {
+                    Ok(()) => {
+                        self.unsaved.store(false, Ordering::Relaxed);
+                        kept.stamp = stamp(&hfile);
+                    }
+                    Err(e) => {
+                        if let Some(p) = data["problems"].as_array_mut() {
+                            p.push(json!(format!("cannot write the progress history: {e}")));
+                        }
+                    }
+                }
+            }
         }
         // The history only grows, so it is served on its own and fetched again when its tag changes.
-        let hist = serde_json::to_vec(&hist).unwrap_or_default();
+        if changed {
+            kept.bytes = Arc::new(serde_json::to_vec(&kept.all).unwrap_or_default());
+        }
+        let hist = kept.bytes.clone();
+        drop(kept);
         data["history_tag"] = json!(tag_of(&hist));
         data["config_path"] = json!(self.cfg_path.display().to_string());
         let generated = data.as_object_mut().and_then(|o| o.remove("generated"));
@@ -82,7 +126,7 @@ impl Shared {
             body.extend_from_slice(bytes.get(1..).unwrap_or(b"}"));
             st.tag = tag;
             st.body = Arc::new(body);
-            st.history = Arc::new(hist);
+            st.history = hist;
             self.changed.notify_all();
         }
     }
@@ -504,6 +548,8 @@ pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, St
         allowed_hosts: allowed,
         cfg_error: Mutex::new(None),
         history_saved: Mutex::new(None),
+        kept: Mutex::default(),
+        unsaved: AtomicBool::new(false),
     });
     shared.rebuild();
     let listen = |addr: &str| -> Result<std::thread::JoinHandle<()>, String> {

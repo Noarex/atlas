@@ -57,6 +57,10 @@ export interface Node {
   date?: string | null;
   details?: string[];
   metric?: Metric | null;
+  /** its own source (note, heading, pattern) was not found */
+  lost?: boolean;
+  /** [parts with data, all parts], only when `pct` leaves some out */
+  measured?: [number, number];
   children: string[];
   keywords: string[];
   happened: LogItem[];

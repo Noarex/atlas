@@ -248,3 +248,110 @@ fn several_goals_stand_side_by_side() {
     assert_eq!(d["nodes"]["all/home"]["pct"], json!(0.5));
     assert_eq!(problems(&d), "");
 }
+
+/// 2/2 and 0/4 are 50%, and losing the second note must not make that 100%.
+#[test]
+fn a_lost_note_does_not_raise_the_goal_unseen() {
+    use atlas_core::history::{History, put, record};
+    let n = Notes::new("lost");
+    n.put("Good.md", "- [x] a\n- [x] b\n").put("Bad.md", "- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n");
+    let node = |id: &str, file: &str| json!({ "id": id, "parent": "g", "title": id, "metric": { "kind": "checklist", "file": file } });
+    let cfg = json!({ "node": [{ "id": "g", "title": "Goal" }, node("good", "Good.md"), node("bad", "Bad.md")] });
+    let mut h = History::new();
+    let mut day = |date: &str, d: &Value| { let r = record(d, &h, date); put(&mut h, date, r); h[date].clone() };
+    let d = n.build(cfg.clone());
+    assert_eq!((d["nodes"]["g"]["pct"].as_f64(), &d["nodes"]["g"]["measured"]), (Some(0.5), &Value::Null));
+    assert_eq!(day("2027-01-09", &d)["g"][0], 0.5);
+    assert_eq!(day("2027-01-10", &d)["g"][0], 0.5);
+
+    std::fs::rename(n.0.join("Bad.md"), n.0.join("Moved.md")).unwrap();
+    let d = n.build(cfg.clone());
+    assert_eq!(d["nodes"]["g"]["measured"], json!([1, 2]), "the percent says what it leaves out");
+    assert_eq!(d["nodes"]["g/bad"]["lost"], true);
+    assert!(d["problems"][0].as_str().unwrap().contains("Bad.md"), "{}", d["problems"]);
+    let same = day("2027-01-10", &d);
+    assert_eq!((&same["g"][0], &same["g/bad"][0], &same["g/good"][0]), (&json!(0.5), &json!(0.0), &json!(1.0)), "today keeps what it had");
+    let next = day("2027-01-11", &d);
+    assert_eq!((next.get("g"), next.get("g/bad"), &next["g/good"][0]), (None, None, &json!(1.0)), "later days are a gap");
+
+    // Found again: recording goes on. And a node that never had a number holds nothing up.
+    std::fs::rename(n.0.join("Moved.md"), n.0.join("Bad.md")).unwrap();
+    assert_eq!(day("2027-01-12", &n.build(cfg.clone()))["g"][0], 0.5);
+    let mut more = cfg.clone();
+    more["node"].as_array_mut().unwrap().push(node("never", "Never.md"));
+    assert_eq!(day("2027-01-13", &n.build(more))["g"][0], 0.5);
+}
+
+/// The lines each step of `todo` (a checklist) gets from today's daily note `log`.
+fn lines_of(name: &str, todo: &str, log: &str) -> Vec<(String, Vec<String>)> {
+    let n = Notes::new(name);
+    n.put("T.md", todo).put("D/2027-01-10.md", log);
+    let d = n.build(json!({ "daily": { "path": "D/{date}.md" },
+        "node": [{ "id": "g", "title": "G", "children": { "kind": "checklist", "file": "T.md" } }] }));
+    d["nodes"].as_object().unwrap().values().filter(|n| n["leaf"] == true)
+        .map(|n| (n["title"].as_str().unwrap().to_string(),
+                  n["happened"].as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap().to_string()).collect()))
+        .collect()
+}
+
+#[test]
+fn log_lines_go_to_the_step_they_are_about() {
+    let got = lines_of("keys",
+        "- [ ] Read the paper\n- [ ] Read the contract\n- [ ] Art\n- [ ] Final report: first draft\n- [ ] Final report: layout\n- [ ] 3.2 Limits\n- [ ] The Hobbit\n- [ ] Submit report\n",
+        "- (09:00) Read the contract\n- (10:00) Started running again\n- (11:00) 13.2 and 3.25 done\n- (12:00) finished The hobbit, ch. 3\n- (13:00) final report, layout\n- (14:00) submit reports\n- (15:00) art class; limits (3.2)\n");
+    let want: [(&str, &[&str]); 8] = [
+        ("Read the paper", &[]), ("Read the contract", &["Read the contract"]), ("Art", &["art class; limits (3.2)"]),
+        ("Final report: first draft", &[]), ("Final report: layout", &["final report, layout"]),
+        ("3.2 Limits", &["art class; limits (3.2)"]), ("The Hobbit", &["finished The hobbit, ch. 3"]), ("Submit report", &["submit reports"]),
+    ];
+    assert_eq!(got, want.map(|(t, l)| (t.to_string(), l.iter().map(|s| s.to_string()).collect::<Vec<_>>())));
+}
+
+#[test]
+fn ordinary_daily_notes_fill_the_log() {
+    let n = Notes::new("plainlog");
+    n.put("D/2027-01-10.md", "---\ntags:\n  - daily\n---\n# Sunday\nSome prose.\n- went to the gym\n- 09:30 started running\n* **10:15** - tea\n- 11:00-12:30 lecture\n- (13:05) lunch\n- [ ] a task\n- [[Another note]]\n- [[Running]] 5 km\n```\n- code\n```\n");
+    let cfg = json!({ "daily": { "path": "D/{date}.md" } });
+    let log = |d: &Value| d["today"]["log"].as_array().unwrap().iter()
+        .map(|l| format!("{}|{}", l["time"].as_str().unwrap(), l["text"].as_str().unwrap())).collect::<Vec<_>>();
+    let d = n.build(cfg.clone());
+    assert_eq!(log(&d), ["|went to the gym", "09:30|started running", "10:15|tea", "11:00|lecture", "13:05|lunch", "|Running 5 km"]);
+    assert_eq!(d["problems"], json!([]));
+    // Notes without a single list item: said once, and quiet when that is on purpose.
+    n.put("D/2027-01-10.md", "Only prose today.\n");
+    let d = n.build(cfg);
+    assert!(d["problems"][0].as_str().unwrap().contains("the log stays empty"), "{}", d["problems"]);
+    assert_eq!(n.build(json!({ "daily": { "path": "D/{date}.md", "optional": true } }))["problems"], json!([]));
+}
+
+#[test]
+fn plan_and_milestones_skip_code_blocks_and_words_like_months() {
+    let n = Notes::new("codeplan");
+    let table = |x: &str| format!("| Date | What |\n|---|---|\n| {x} | item |\n");
+    n.put("P.md", &format!("```\n{}```\n\n{}\n~~~\n{}~~~\n", table("5 Jan"), table("7th Jan"), table("Jan 6")));
+    n.put("Q.md", &format!("{}\n{}", table("Jan 6"), table("3 separate days")));
+    let d = n.build(json!({ "plan": [{ "file": "P.md" }], "road": { "source": [{ "file": "P.md" }, { "file": "Q.md" }] } }));
+    let days: Vec<&str> = d["days"].as_array().unwrap().iter().filter(|x| x["plan"][0].is_object()).map(|x| x["date"].as_str().unwrap()).collect();
+    assert_eq!(days, ["2027-01-07"]);
+    assert_eq!(d["road"].as_array().unwrap().iter().map(|r| r["date"].as_str().unwrap()).collect::<Vec<_>>(), ["2027-01-06", "2027-01-07"]);
+}
+
+#[test]
+fn misspelt_settings_inside_nodes_are_reported() {
+    let n = Notes::new("typos");
+    n.put("A.md", "- [x] a\n");
+    let d = n.build(json!({
+        "node": [
+            { "title": "A", "metric": { "kind": "checklist", "note": "A.md" } },
+            { "title": "B", "childern": {}, "metric": { "kind": "checklist", "file": "A.md" }, "children": { "kind": "checklist", "file": "A.md", "titel_max": 3 } },
+        ],
+        "plan": [{ "file": "A.md", "optional": true, "secton": "x" }],
+        "today": { "check": [] },
+    }));
+    let p = problems(&d);
+    for want in ["\"note\" in node \"A\" metric", "checklist has no `file`", "\"childern\" in node \"B\"",
+                 "\"titel_max\" in node \"B\" children", "\"secton\" in [[plan]]", "\"check\" in [today]"] {
+        assert!(p.contains(want), "{want} not in {p}");
+    }
+    assert!(!p.contains("\"file\""), "{p}");
+}

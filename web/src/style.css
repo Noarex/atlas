@@ -95,6 +95,7 @@ s { color: var(--muted); }
 .row.leaf.done .title { color: var(--muted); }
 .row .meta { color: var(--muted); font-size: 12px; }
 .row .mtxt { color: var(--muted); font-size: 11px; margin-left: 8px; }
+.row .mtxt.warn { color: var(--orange); }
 .detail { overflow: auto; }
 .crumbs { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .crumbs a { color: var(--subtext); }

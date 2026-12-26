@@ -1,0 +1,81 @@
+// Run by `npm test`: the text helpers and the note renderer, without a browser.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderMd } from "../src/markdown";
+import { bar, color, esc, gaps, inline, norm, parseISO, pct } from "../src/util";
+
+test("nothing from a note becomes markup", () => {
+  assert.equal(esc(`<img src=x onerror="a('b')">&`), "&lt;img src=x onerror=&quot;a(&apos;b&apos;)&quot;&gt;&amp;");
+  for (const evil of ["<script>alert(1)</script>", "# <img onerror=x>", "- [ ] <b>x</b>", "| <i>a</i> |\n|---|\n| <u>b</u> |", "> <a href=x>", "```\n</pre><script>\n```", "[[<b>|<i>]]", "---\nx: <b>\n---\n"]) {
+    assert.doesNotMatch(renderMd(evil, "a.md"), /<(script|img|b|i|u|a href=x)[ >]/, evil);
+  }
+});
+
+test("only web links leave the page, and they do not hand over the opener", () => {
+  assert.match(inline("[a](https://example.org/x)"), /<a href="https:\/\/example\.org\/x" target="_blank" rel="noopener">a<\/a>/);
+  assert.doesNotMatch(inline("[a](javascript:alert(1))"), /<a/);
+  assert.doesNotMatch(inline(`[a](https://x.org/"onclick="y)`), /"onclick/);
+  assert.doesNotMatch(inline(`[[a"onclick="y]]`), /"onclick/);
+});
+
+test("wikilinks keep their target and show their label", () => {
+  assert.equal(inline("[[Notes/Limits#Rules|limits]]"), '<a class="wiki" data-wiki="Notes/Limits">limits</a>');
+  assert.equal(inline("[[Limits]]"), '<a class="wiki" data-wiki="Limits">Limits</a>');
+});
+
+test("emphasis leaves arithmetic alone", () => {
+  assert.equal(inline("**a** *b* ~~c~~ `d`"), "<strong>a</strong> <em>b</em> <s>c</s> <code>d</code>");
+  assert.equal(inline("2*3*4 and 5 * 6"), "2*3*4 and 5 * 6");
+});
+
+test("a longer fence holds a shorter one, and an open fence ends with the note", () => {
+  const h = renderMd("````\n```\n# not a heading\n```\n````\n# heading");
+  assert.equal(h.match(/<pre>/g)?.length, 1);
+  assert.match(h, /<h1>heading<\/h1>/);
+  assert.match(renderMd("~~~\ntext"), /<pre>text<\/pre>/);
+});
+
+test("tables: escaped pipes, links with a label, no outer pipes", () => {
+  assert.match(renderMd("| a \\| b | [[X|y]] |\n|---|---|\n| 1 | 2 |"), /<td>1<\/td><td>2<\/td>/);
+  assert.equal(renderMd("| a \\| b | [[X|y]] |\n|---|---|").match(/<th>/g)?.length, 2);
+  assert.match(renderMd("a | b\n--- | ---\n1 | 2"), /<th>a<\/th><th>b<\/th>.*<td>1<\/td><td>2<\/td>/);
+  assert.doesNotMatch(renderMd("this | that"), /<table>/);
+});
+
+// The tick button names a line of the file: off by one would tick the wrong task.
+test("task buttons point at their line, below frontmatter and comments too", () => {
+  const src = "---\ntitle: x\n---\n<!-- two\nlines -->\n- [ ] first\n  - [x] second\n";
+  const lines = src.split("\n");
+  const h = renderMd(src, "a.md");
+  const at = [...h.matchAll(/data-tick="(\d+)"/g)].map(m => +m[1]);
+  assert.equal(at.length, 2, h);
+  assert.deepEqual(at, [lines.indexOf("- [ ] first"), lines.indexOf("  - [x] second")]);
+  assert.doesNotMatch(renderMd(src), /data-tick/);
+});
+
+test("numbers: rounding, no data, colours", () => {
+  assert.match(pct(0.5), /50%/);
+  assert.doesNotMatch(pct(null), /\d/);
+  assert.doesNotMatch(pct(0.999), /100%/);
+  assert.match(pct(1), /100%/);
+  assert.match(pct(1.2), /120%/);
+  assert.equal(color(null), "var(--muted)");
+  assert.equal(color(0.1), "var(--red)");
+  assert.equal(color(0.1, true), "var(--cyan)");
+  const cells = (p: number | null) => (bar(p, 10).replace(/<[^>]*>/g, "").match(/./gu) ?? []).length;
+  assert.equal(cells(0), cells(1));
+  assert.equal(cells(-1), cells(2));
+});
+
+test("what a percent leaves out is said", () => {
+  assert.equal(gaps({}), "");
+  assert.equal(gaps({ measured: [1, 3] }), "1 of 3 parts have data");
+  assert.equal(gaps({ measured: [1, 2] }, true), "a source below is missing · 1 of 2 parts have data");
+  assert.equal(gaps({ lost: true, measured: [1, 2] }), "source missing, see problems · 1 of 2 parts have data");
+});
+
+test("days are local days, and search ignores case and accents", () => {
+  const d = parseISO("2027-01-04");
+  assert.deepEqual([d.getFullYear(), d.getMonth(), d.getDate()], [2027, 0, 4]);
+  assert.equal(norm("Éclair"), norm("eclair"));
+});

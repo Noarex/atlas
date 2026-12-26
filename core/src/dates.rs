@@ -35,21 +35,30 @@ impl Locale {
             .filter(|w| w.len() == 7)
             .unwrap_or_else(|| ENGLISH_WEEKDAYS.iter().map(|s| s.to_string()).collect());
         // English names are matched whole ("2 marathons" is not 2 March). Names from the config
-        // may have an ending ("4 Ocak'ta").
+        // may have an ending ("4 Ocak'ta"), but "2 temel" is not 2 Tem(muz): where the language
+        // is known, a longer word has to be the month's full name.
         let names = if english {
             r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?".to_string()
         } else {
-            months.iter().map(|m| fancy_regex::escape(m)).collect::<Vec<_>>().join("|")
+            let full = full_names(&months);
+            months.iter().enumerate().map(|(i, m)| {
+                let short = fancy_regex::escape(m.trim_end_matches('.'));
+                match full.iter().map(|l| format!(r"{}\w*", l[i])).collect::<Vec<_>>().join("|") {
+                    f if f.is_empty() => format!(r"{short}\w*"),
+                    f => format!(r"{f}|{short}(?!\w)"),
+                }
+            }).collect::<Vec<_>>().join("|")
         };
-        let end = if english { r"\b" } else { r"\w*" };
+        let end = if english { r"\b" } else { "" };
+        let nth = if english { "(?:st|nd|rd|th)?" } else { r"\.?" }; // "4. März"
         Locale {
-            dmy: Regex::new(&format!(r"(?i)(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+({names}){end}\.?(?:,?\s+(\d{{4}}))?")).unwrap(),
+            dmy: Regex::new(&format!(r"(?i)(?<!\d)(\d{{1,2}}){nth}\s+({names}){end}\.?(?:,?\s+(\d{{4}}))?")).unwrap(),
             my: Regex::new(&format!(r"(?i)(?<!\d\s)\b({names}){end}\.?\s+(\d{{4}})\b")).unwrap(),
             mdy: english.then(|| Regex::new(&format!(r"(?i)\b({names})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?![\d:])(?:,?\s+(\d{{4}})\b)?")).unwrap()),
             num: Regex::new(r"(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{4}|\d{2})(?![\d./-]*\d)").unwrap(),
             day_first: None,
             iso: Regex::new(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)").unwrap(),
-            months: months.iter().map(|m| m.to_lowercase()).collect(),
+            months: months.iter().map(|m| m.trim_end_matches('.').to_lowercase()).collect(),
             weekdays,
         }
     }
@@ -149,6 +158,22 @@ impl Locale {
     }
 }
 
+/// Full month names of the languages whose months begin with the given (short) names.
+fn full_names(short: &[String]) -> Vec<Vec<&'static str>> {
+    const LANGS: [&str; 7] = [
+        "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık",
+        "januar februar märz april mai juni juli august september oktober november dezember",
+        "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+        "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+        "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
+        "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
+        "januari februari maart april mei juni juli augustus september oktober november december",
+    ];
+    LANGS.iter().map(|l| l.split(' ').collect::<Vec<_>>())
+        .filter(|l| l.iter().zip(short).all(|(full, m)| full.starts_with(m.trim_end_matches('.').to_lowercase().as_str())))
+        .collect()
+}
+
 fn closest_year(day: u32, month: u32, reference: NaiveDate) -> Option<NaiveDate> {
     (reference.year() - 1..=reference.year() + 1)
         .filter_map(|y| NaiveDate::from_ymd_opt(y, month, day))
@@ -178,13 +203,27 @@ mod tests {
         for (text, want) in [
             ("Jan 14", day(2027, 1, 14)), ("January 20, 2027", day(2027, 1, 20)), ("Sept 3rd", day(2026, 9, 3)),
             ("14 January", day(2027, 1, 14)), ("4 Jan 15:00", day(2027, 1, 4)), ("Jan 15:00", None),
-            ("2 marathons", None), ("3 decks", None), ("5 separate", None), ("31 Feb", None), ("Jun 2030", day(2030, 6, 1)),
+            ("2 marathons", None), ("3 decks", None), ("5 separate", None), ("3 separate days", None), ("7th Jan", day(2027, 1, 7)), ("Jan 6", day(2027, 1, 6)), ("on Jan 6th.", day(2027, 1, 6)),
+            ("1st of the list", None), ("4 mayors", None), ("6 junk", None), ("2 octets", None), ("31 Feb", None), ("Jun 2030", day(2030, 6, 1)),
         ] {
             assert_eq!(l.first(text, r), want, "{text}");
         }
         let tr = "Oca Şub Mar Nis May Haz Tem Ağu Eyl Eki Kas Ara".split(' ').map(String::from).collect();
         let l = Locale::new(Some(tr), None);
         assert_eq!((l.first("4 Ocak'ta", r), l.first("ara 2 blok", r)), (day(2027, 1, 4), None));
+        for (text, want) in [
+            ("2 temel konu", None), ("3 ekip", None), ("4 arasında", None), ("5 kasa", None), ("2 Tem", day(2027, 7, 2)),
+            ("2 Temmuz'da", day(2027, 7, 2)), ("9 Aralıkta", day(2026, 12, 9)), ("15 Şub 2027", day(2027, 2, 15)), ("3 Ağustos", day(2026, 8, 3)),
+        ] {
+            assert_eq!(l.first(text, r), want, "{text}");
+        }
+        // German short names with a dot, and a language Atlas does not know: endings stay allowed.
+        let de = "Jan. Feb. Mär. Apr. Mai Jun. Jul. Aug. Sep. Okt. Nov. Dez.".split(' ').map(String::from).collect();
+        let l = Locale::new(Some(de), None);
+        assert_eq!((l.first("4. März", r), l.first("4 März", r), l.first("2 Dez. 2026", r), l.first("3 Augen", r)),
+                   (day(2027, 3, 4), day(2027, 3, 4), day(2026, 12, 2), None));
+        let xx = "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll".split(' ').map(String::from).collect();
+        assert_eq!(Locale::new(Some(xx), None).first("4 cccs", r), day(2027, 3, 4));
     }
 
     #[test]
