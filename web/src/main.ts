@@ -16,6 +16,7 @@ const S = {
   notePath: "" as string,          // a linked note opened from inside another note
   open: new Set<string>(),
   notes: new Map<string, string>(),
+  unfolded: new Set<string>(),     // long lines the user opened; they stay open across live updates
   lastSync: 0,
   error: "",
   day: "",                         // the day shown on home ("" = today)
@@ -68,7 +69,7 @@ function configPanel(show = true): void {
 
 // ------------------------------------------------------------ data (live)
 async function load(tag: string, wait: number): Promise<void> {
-  const r = await fetch(`/api/data?tag=${encodeURIComponent(tag)}&wait=${wait}`, { cache: "no-store" });
+  const r = await fetch(`/api/data?tag=${encodeURIComponent(tag)}&wait=${wait}`, { cache: "no-store", signal: AbortSignal.timeout((wait + 10) * 1000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
   S.lastSync = Date.now();
@@ -82,7 +83,7 @@ async function load(tag: string, wait: number): Promise<void> {
   clock();
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
   if (first && D().root) S.open.add(D().root!);
-  if (first) route(); else render(true);
+  if (first) route(); else render(true, true);
   if (first && location.search.includes("bench")) bench();
 }
 
@@ -94,7 +95,7 @@ async function loadHistory(): Promise<void> {
   if (!r?.ok) return;            // tried again with the next change
   S.history = await r.json() as History;
   S.historyTag = tag;
-  if (S.view === "tree" || S.view === "progress") render(true);
+  if (S.view === "tree" || S.view === "progress") render(true, true);
 }
 
 /** `?bench`: time each view's render and print it to the console (used to check the speed targets). */
@@ -180,7 +181,7 @@ function route(): void {
 }
 
 // ------------------------------------------------------------ render
-function render(keepScroll = false): void {
+function render(keepScroll = false, live = false): void {
   if (!S.data) return;
   if (!$("#cfgpanel")!.hidden) configPanel();
   $$("#tabs a").forEach(a => a.classList.toggle("on", a.dataset.view === S.view));
@@ -188,8 +189,9 @@ function render(keepScroll = false): void {
   const scroll = keepScroll ? panes().map(e => e.scrollTop) : null;
   const html = { home, tree, road, progress }[S.view]();
   $("#view")!.innerHTML = html;
+  if (S.unfolded.size) $$("#view .clamp").forEach(e => e.classList.toggle("open", S.unfolded.has(e.textContent ?? "")));
   if (scroll) panes().forEach((e, i) => (e.scrollTop = scroll[i] ?? 0));
-  if (S.view === "tree" || S.view === "progress") afterTree(!keepScroll && S.view === "tree");
+  if (S.view === "tree" || S.view === "progress") afterTree(!keepScroll && S.view === "tree", live ? scroll : null);
   if (S.view === "road" || S.view === "home") drawRoads();
 }
 
@@ -308,13 +310,14 @@ function planState(p: PlanEntry, t: Today): { cls: string; tag: string } {
   if (!u && !a) return { cls: "", tag: "" };
   const [h, m] = u ? [u[1] ?? u[3], u[2] ?? u[4]] : [a![3] ?? a![1], a![4] ?? a![2]];
   const due = new Date(`${t.date}T${h.padStart(2, "0")}:${m}`);
+  if (Number(h) < (t.day_starts_at ?? 5)) due.setDate(due.getDate() + 1); // after midnight, still this day
   const mins = Math.round((due.getTime() - now().getTime()) / 60000);
   if (Number.isNaN(mins)) return { cls: "", tag: "" };
   // A log line written around that time with the item's code (GEO101 …) is a strong hint
   // that it happened: show it, the user decides whether to tick it.
   const codes = text.match(CODE) ?? [];
-  const at = (hm: string) => { const [x, y] = hm.split(":").map(Number); return x * 60 + y; };
-  const dueMin = Number(h) * 60 + Number(m);
+  const at = (hm: string) => { const [x, y] = hm.split(":").map(Number); return (x < (t.day_starts_at ?? 5) ? x + 24 : x) * 60 + y; };
+  const dueMin = at(`${h}:${m}`);
   const hit = codes.length ? t.log.find(l => /^\d{1,2}:\d{2}$/.test(l.time) && at(l.time) - dueMin >= -60
     && at(l.time) - dueMin <= 240 && codes.some(c => l.text.includes(c))) : undefined;
   if (hit) return { cls: "logged", tag: `<span class="tag ok" title="${esc(hit.text)}">in log ${esc(hit.time)}</span>` };
@@ -535,7 +538,7 @@ async function fetchNote(path: string): Promise<string> {
   return text;
 }
 
-async function afterTree(scrollSel: boolean): Promise<void> {
+async function afterTree(scrollSel: boolean, scroll: number[] | null = null): Promise<void> {
   if (scrollSel) $(".row.sel")?.scrollIntoView({ block: "nearest" });
   const box = $("#note");
   if (!box) return;
@@ -548,8 +551,10 @@ async function afterTree(scrollSel: boolean): Promise<void> {
   const needle = norm(n.leaf ? n.title.slice(0, 40) : n.anchor ?? "");
   if (needle && !S.notePath) {
     const el = $$("#note li, #note h1, #note h2, #note h3, #note h4, #note tr, #note p").find(e => norm(e.textContent ?? "").includes(needle));
-    if (el) { el.classList.add("hit"); el.scrollIntoView({ block: "center" }); }
+    if (el) { el.classList.add("hit"); if (!scroll) el.scrollIntoView({ block: "center" }); }
   }
+  // a live update refills the note: stay where the reader was
+  if (scroll) $$("main, .tree, .detail").forEach((e, i) => (e.scrollTop = scroll[i] ?? 0));
 }
 
 async function openNote(path: string): Promise<void> {
@@ -713,13 +718,17 @@ document.addEventListener("click", e => {
     void fetch(`/api/resolve?name=${encodeURIComponent(t.dataset.wiki)}`).then(r => r.json()).then(j => { if (j.path) void openNote(j.path); });
     return;
   }
-  if (t.classList.contains("clamp")) t.classList.toggle("open");
+  if (t.classList.contains("clamp")) {
+    const key = t.textContent ?? "";
+    if (t.classList.toggle("open")) S.unfolded.add(key); else S.unfolded.delete(key);
+  }
 });
 
 document.addEventListener("keydown", e => {
   if (!S.data) return;
   const panel = $("#cfgpanel")!;
   if (!panel.hidden) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const act = ({ e: "open_config", f: "show_config", n: "change_folder" } as Record<string, string>)[e.key];
     if (e.key === "Escape" || e.key === "c") { e.preventDefault(); configPanel(false); }
     else if (act && app()) app()!(act).catch(err => { $("#cfgerr")!.textContent = String(err); });
@@ -777,7 +786,7 @@ window.addEventListener("hashchange", route);
 let touch: { x: number; y: number } | null = null;
 document.addEventListener("touchstart", e => { touch = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
 document.addEventListener("touchend", e => {
-  if (!touch || S.view !== "home" || !S.data) return;
+  if (!touch || S.view !== "home" || !S.data || !$("#search")!.hidden || !$("#cfgpanel")!.hidden) return;
   const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
   touch = null;
   if (Math.abs(dx) > 60 && Math.abs(dy) < 40) stepDay(dx < 0 ? 1 : -1);

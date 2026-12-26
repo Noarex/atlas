@@ -7,6 +7,7 @@ use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -65,13 +66,15 @@ impl Shared {
         data["history_tag"] = json!(tag_of(&hist));
         data["config_path"] = json!(self.cfg_path.display().to_string());
         let generated = data.as_object_mut().and_then(|o| o.remove("generated"));
-        let tag = tag_of(&serde_json::to_vec(&data).unwrap_or_default());
-        data["generated"] = generated.unwrap_or(Value::Null);
-        data["tag"] = json!(tag);
+        // The tag covers everything but the time; both go in front of the bytes already written.
+        let bytes = serde_json::to_vec(&data).unwrap_or_default();
+        let tag = tag_of(&bytes);
         let mut st = self.state.lock().unwrap();
         if st.tag != tag {
+            let mut body = format!("{{\"generated\":{},\"tag\":\"{tag}\",", generated.unwrap_or(Value::Null)).into_bytes();
+            body.extend_from_slice(bytes.get(1..).unwrap_or(b"}"));
             st.tag = tag;
-            st.body = Arc::new(serde_json::to_vec(&data).unwrap_or_default());
+            st.body = Arc::new(body);
             st.history = Arc::new(hist);
             self.changed.notify_all();
         }
@@ -86,25 +89,15 @@ impl Shared {
     fn resolve(&self, name: &str) -> Option<String> {
         let mut names = self.names.lock().unwrap();
         if names.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-            let vault = self.vault();
             let mut index = HashMap::new();
-            let mut stack = vec![vault.root.clone()];
-            while let Some(dir) = stack.pop() {
-                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let p = entry.path();
-                    let Ok(rel) = p.strip_prefix(&vault.root) else { continue };
-                    let rel = rel.to_string_lossy().into_owned();
-                    if !vault.allowed(&rel) {
-                        continue;
-                    }
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else if let Some(no_ext) = rel.strip_suffix(".md") {
-                        let stem = no_ext.rsplit('/').next().unwrap_or(no_ext).to_lowercase();
-                        index.entry(stem).or_insert(rel.clone());
-                        index.insert(no_ext.to_lowercase(), rel.clone());
-                    }
-                }
+            let mut notes = self.vault().notes("", usize::MAX);
+            // two notes with one name: the one closer to the top wins
+            notes.sort_by_key(|rel| rel.matches('/').count());
+            for rel in notes {
+                let no_ext = rel.strip_suffix(".md").unwrap_or(&rel).to_lowercase();
+                let stem = no_ext.rsplit('/').next().unwrap_or(&no_ext).to_string();
+                index.entry(stem).or_insert(rel.clone());
+                index.insert(no_ext, rel);
             }
             *names = (Some(Instant::now()), index);
         }
@@ -141,8 +134,10 @@ fn watch(shared: Arc<Shared>) {
         (vault, theme)
     };
     let (mut vault, mut theme) = watched(&shared, &mut watcher);
+    let mut built = Instant::now();
     loop {
-        let first = match rx.recv_timeout(Duration::from_secs(60)) {
+        // counted from the last rebuild: unrelated writes must not push the minute check back
+        let first = match rx.recv_timeout(Duration::from_secs(60).saturating_sub(built.elapsed())) {
             Ok(ev) => Some(ev),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -150,7 +145,7 @@ fn watch(shared: Arc<Shared>) {
                 None
             }
         };
-        let timed_out = first.is_none();
+        let timed_out = first.is_none() || built.elapsed() >= Duration::from_secs(60);
         // Only writes count. Reading notes raises open/close events, and the rebuild itself
         // reads every note: reacting to those would rebuild forever.
         let is_write = |e: &notify::Event| !matches!(e.kind, notify::EventKind::Access(_));
@@ -170,6 +165,7 @@ fn watch(shared: Arc<Shared>) {
         let paths: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
         let config_changed = paths.iter().any(|p| **p == shared.cfg_path);
         let relevant = timed_out
+            || events.iter().any(|e| e.need_rescan())
             || config_changed
             || paths.iter().any(|p| {
                 Some(*p) == theme.as_ref()
@@ -193,7 +189,11 @@ fn watch(shared: Arc<Shared>) {
             }
         }
         if relevant {
-            shared.rebuild();
+            built = Instant::now();
+            // A panic here would end this thread and leave an old page that still says "live".
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.rebuild())).is_err() {
+                eprintln!("atlas: rebuild failed, still serving the last good page");
+            }
         }
     }
 }
@@ -239,13 +239,33 @@ fn header(k: &str, v: &str) -> Header {
     Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap()
 }
 
+/// Notes are shown as text, but if markup ever slipped through, this keeps it from loading or
+/// sending anything. `ipc:` is the desktop app's own channel.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+    connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 fn send(req: Request, code: u16, ctype: &str, body: Vec<u8>, extra: &[(&str, &str)]) {
-    let mut r = Response::from_data(body)
+    // Phones on a slow link: the data is mostly text and shrinks to about a quarter.
+    let away = req.remote_addr().is_some_and(|a| !a.ip().is_loopback());
+    let gzip = body.len() > 1024 && away
+        && req.headers().iter().any(|h| h.field.equiv("Accept-Encoding") && h.value.as_str().contains("gzip"));
+    let packed = if gzip {
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&body).and_then(|_| z.finish()).ok()
+    } else {
+        None
+    };
+    let gzip = packed.is_some();
+    let mut r = Response::from_data(packed.unwrap_or(body))
         .with_status_code(code)
         .with_header(header("Content-Type", ctype))
         .with_header(header("Cache-Control", "no-store"))
         .with_header(header("X-Content-Type-Options", "nosniff"))
-        .with_header(header("Referrer-Policy", "no-referrer"));
+        .with_header(header("Referrer-Policy", "no-referrer"))
+        .with_header(header("Content-Security-Policy", CSP));
+    if gzip {
+        r = r.with_header(header("Content-Encoding", "gzip"));
+    }
     for (k, v) in extra {
         r = r.with_header(header(k, v));
     }

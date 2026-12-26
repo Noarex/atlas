@@ -20,6 +20,12 @@ pub const DEFAULT_ENTRY: &str =
 
 type Obj = Map<String, Value>;
 
+thread_local! {
+    /// Compiled patterns survive between rebuilds (the server rebuilds on one thread).
+    static USER_RX: RefCell<HashMap<String, Rc<Regex>>> = RefCell::new(HashMap::new());
+    static KEY_SET: RefCell<Option<(Vec<String>, Rc<regex::RegexSet>)>> = const { RefCell::new(None) };
+}
+
 // ------------------------------------------------------------------ vault
 /// Read-only access to the notes folder, with a small per-build cache.
 pub struct Vault {
@@ -147,34 +153,72 @@ impl Vault {
                 .and_then(|p| std::fs::read(p).ok())
                 .map(|b| Rc::new(String::from_utf8_lossy(&b).into_owned())),
         };
+        // Windows line ends and a leading BOM would break `^…$` patterns and the first heading.
+        let text = text.map(|t| if t.starts_with('\u{feff}') || t.contains("\r\n") {
+            Rc::new(t.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+        } else { t });
         self.cache.borrow_mut().insert(rel.to_string(), text.clone());
         text
     }
 
     pub fn glob(&self, pattern: &str) -> Vec<String> {
+        let Ok(p) = glob::Pattern::new(pattern) else { return vec![] };
+        let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
         if let Some(g) = &self.git {
-            let Ok(p) = glob::Pattern::new(pattern) else { return vec![] };
-            let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
             return g.files.iter()
                 .filter(|rel| rel.ends_with(".md") && !rel.split('/').any(|c| c.starts_with('.')) && self.allowed(rel) && p.matches_with(rel, opts))
                 .cloned()
                 .collect();
         }
-        let full = format!("{}/{}", glob::Pattern::escape(&self.root.to_string_lossy()), pattern);
-        let mut out: Vec<String> = glob::glob(&full)
-            .map(|paths| {
-                paths
-                    .flatten()
-                    .filter_map(|p| {
-                        let rel = p.strip_prefix(&self.root).ok()?.to_string_lossy().into_owned();
-                        let hidden = rel.split(['/', '\\']).any(|c| c.starts_with('.'));
-                        (rel.ends_with(".md") && !hidden && self.allowed(&rel)).then_some(rel.replace('\\', "/"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Only walk below the fixed part of the pattern, and only as deep as it can match.
+        let parts: Vec<&str> = pattern.split('/').collect();
+        let fixed = parts[..parts.len() - 1].iter().take_while(|p| !p.contains(['*', '?', '['])).count();
+        let depth = if pattern.contains("**") { usize::MAX } else { parts.len() - fixed };
+        let mut out = self.notes(&parts[..fixed].join("/"), depth);
+        out.retain(|rel| p.matches_with(rel, opts));
+        out
+    }
+
+    /// Every note that may be served in `start` (a folder, "" for all), `depth` levels deep, sorted.
+    /// Linked folders are followed, except out of the notes folder or back into a folder being walked.
+    pub fn notes(&self, start: &str, depth: usize) -> Vec<String> {
+        let mut out = vec![];
+        if let Ok(real) = self.root.join(start).canonicalize() && real.starts_with(&self.root) {
+            self.walk(start.trim_matches('/'), depth, &mut vec![real], &mut out);
+        }
         out.sort();
         out
+    }
+
+    fn walk(&self, rel: &str, depth: usize, open: &mut Vec<PathBuf>, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(self.root.join(rel)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let sub = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            let Ok(kind) = entry.file_type() else { continue };
+            let is_dir = kind.is_dir() || kind.is_symlink() && entry.path().is_dir();
+            if !is_dir {
+                if sub.ends_with(".md") && self.allowed(&sub) {
+                    out.push(sub);
+                }
+                continue;
+            }
+            let inside = format!("{sub}/");
+            if depth <= 1 || !(self.allowed(&sub) || !name.starts_with('.') && self.public.iter().any(|p| p.starts_with(&inside))) {
+                continue;
+            }
+            let real = if kind.is_symlink() {
+                let Ok(real) = entry.path().canonicalize() else { continue };
+                if !real.starts_with(&self.root) || open.iter().any(|o| o.starts_with(&real)) {
+                    continue;
+                }
+                real
+            } else {
+                open[open.len() - 1].join(&name)
+            };
+            open.push(real);
+            self.walk(&sub, depth - 1, open, out);
+            open.pop();
+        }
     }
 }
 
@@ -204,17 +248,22 @@ pub struct Ctx<'a> {
     pub today: NaiveDate,
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanItem>,
-    regexes: RefCell<HashMap<String, Rc<Regex>>>,
 }
 
 impl Ctx<'_> {
-    /// Compiled user pattern (cached for the build).
+    /// Compiled user pattern (kept between builds).
     pub fn re(&self, pattern: &str) -> Result<Rc<Regex>, String> {
-        if let Some(r) = self.regexes.borrow().get(pattern) {
-            return Ok(r.clone());
+        if let Some(r) = USER_RX.with(|c| c.borrow().get(pattern).cloned()) {
+            return Ok(r);
         }
         let r = Rc::new(Regex::new(pattern).map_err(|e| format!("bad pattern {pattern:?}: {e}"))?);
-        self.regexes.borrow_mut().insert(pattern.to_string(), r.clone());
+        USER_RX.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() > 1000 {
+                c.clear(); // many config edits: start over
+            }
+            c.insert(pattern.to_string(), r.clone());
+        });
         Ok(r)
     }
 
@@ -284,13 +333,20 @@ fn matches(ctx: &Ctx, spec: &Value) -> Result<(Vec<Hit>, Rc<Regex>), String> {
 }
 
 // ------------------------------------------------------------------ readers
+/// Upper limit for day counts in the config (ten years), so date sums cannot overflow.
+const MAX_DAYS: usize = 3660;
+
+fn lookback(cfg: &Value) -> i64 {
+    u(&cfg["daily"], "lookback_days", 21).min(MAX_DAYS) as i64
+}
+
 pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
     let daily = &ctx.cfg["daily"];
     let Some(path) = s(daily, "path") else { return vec![] };
     let Ok(rx) = ctx.re(s(daily, "entry").unwrap_or(DEFAULT_ENTRY)) else { return vec![] };
     let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
     let mut out = vec![];
-    for back in (0..=u(daily, "lookback_days", 21) as i64).rev() {
+    for back in (0..=lookback(ctx.cfg)).rev() {
         let d = ctx.today - Duration::days(back);
         let rel = path.replace("{date}", &d.format(fmt).to_string());
         let Some(text) = ctx.vault.read(&rel) else { continue };
@@ -311,7 +367,9 @@ pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
 
 /// chrono panics while formatting a bad pattern, so check it first.
 pub fn valid_strftime(fmt: &str) -> bool {
-    !fmt.is_empty() && !chrono::format::StrftimeItems::new(fmt).any(|i| matches!(i, chrono::format::Item::Error))
+    use std::fmt::Write;
+    // Written for real: a time field such as %H is a valid pattern but fails on a plain date.
+    !fmt.is_empty() && write!(String::new(), "{}", NaiveDate::default().format(fmt)).is_ok()
 }
 
 fn split_items(cell: &str, sep: &str) -> Vec<String> {
@@ -652,7 +710,7 @@ fn iso(d: NaiveDate) -> String {
 /// or (with `file`) a dated table row. It measures the habit, not a streak: a missed day
 /// lowers it a little, it never resets to zero.
 fn m_activity(ctx: &Ctx, spec: &Value) -> MetricOut {
-    let days = u(spec, "days", 14).max(1) as i64;
+    let days = u(spec, "days", 14).clamp(1, MAX_DAYS) as i64;
     let from = ctx.today - Duration::days(days - 1);
     let rx = s(spec, "pattern").map(|p| ctx.re(p)).transpose()?;
     let mut seen: BTreeSet<NaiveDate> = BTreeSet::new();
@@ -673,13 +731,18 @@ fn m_activity(ctx: &Ctx, spec: &Value) -> MetricOut {
         let rx = rx.ok_or("missing pattern (or file)")?;
         seen.extend(ctx.entries.iter().filter(|e| rx.is_match(&e.text).unwrap_or(false)).map(|e| e.date));
     }
-    let active: Vec<NaiveDate> = seen.iter().copied().filter(|d| *d >= from && *d <= ctx.today).collect();
+    seen.retain(|d| *d <= ctx.today);
+    let active: Vec<NaiveDate> = seen.iter().copied().filter(|d| *d >= from).collect();
     // A habit started a few days ago is measured over those days, not over the whole window.
-    let since = seen.iter().next().copied().filter(|f| *f > from);
-    let span = since.map_or(days, |f| (ctx.today - f).num_days() + 1);
+    // Daily notes are only read `lookback_days` back: with a longer window the first entry
+    // seen is not the start, so the days that were read are the window.
+    let short = s(spec, "file").is_none() && lookback(ctx.cfg) < days;
+    let since = seen.iter().next().copied().filter(|f| *f > from && !short);
+    let whole = if short { lookback(ctx.cfg) + 1 } else { days };
+    let span = since.map_or(whole, |f| (ctx.today - f).num_days() + 1);
     let target = n(spec, "target").filter(|t| *t > 0.0).unwrap_or(days as f64).min(span as f64);
     let count = active.len() as f64;
-    let context = match seen.iter().rev().find(|d| **d <= ctx.today) {
+    let context = match seen.last() {
         Some(d) if *d == ctx.today => "today too".to_string(),
         Some(d) => format!("last {}", iso(*d)),
         None => "none yet".into(),
@@ -726,7 +789,7 @@ fn m_logged(ctx: &Ctx, spec: &Value) -> MetricOut {
     let rx = ctx.re(s(spec, "pattern").ok_or("missing pattern")?)?;
     let mut per: BTreeMap<String, BTreeMap<NaiveDate, (f64, Option<f64>)>> = BTreeMap::new();
     for e in &ctx.entries {
-        let Some(h) = search(&rx, &md::plain(&e.text)) else { continue };
+        let Some(h) = search(&rx, &e.text) else { continue };
         let Some(v) = h.num("value") else { continue };
         let name = h.get("name").map(|x| x.trim().to_string()).unwrap_or_default();
         if rx.capture_names().any(|c| c == Some("name")) && name.is_empty() {
@@ -1056,19 +1119,39 @@ fn rollup(nodes: &mut Obj, id: &str, calm_in: bool) -> (Option<f64>, u64) {
     (p, size)
 }
 
-fn attach_log(ctx: &Ctx, node: &mut Obj) {
-    let keys: Vec<String> = node
-        .get("keywords")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).filter(|k| k.chars().count() >= 3).map(regex::escape).collect())
-        .unwrap_or_default();
-    if keys.is_empty() {
-        return;
+/// The node's keywords as one case-insensitive alternation (None: nothing long enough).
+fn key_pattern(node: &Value) -> Option<String> {
+    let keys: Vec<String> = node["keywords"].as_array()?.iter()
+        .filter_map(Value::as_str).filter(|k| k.chars().count() >= 3).map(regex::escape).collect();
+    (!keys.is_empty()).then(|| keys.join("|"))
+}
+
+/// Which nodes' keywords appear in each log line and plan item: one pass over the text
+/// for all nodes together, with the compiled set kept until a keyword changes.
+struct KeyHits { index: HashMap<String, usize>, entries: Vec<regex::SetMatches>, plan: Vec<regex::SetMatches> }
+
+fn key_hits(ctx: &Ctx, nodes: &Obj) -> KeyHits {
+    let pats: Vec<String> = nodes.values().filter_map(key_pattern).collect::<BTreeSet<_>>().into_iter().collect();
+    let set = KEY_SET.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|(p, _)| *p != pats) {
+            let set = regex::RegexSetBuilder::new(&pats).case_insensitive(true).size_limit(1 << 28).dfa_size_limit(1 << 25).build().expect("escaped keywords");
+            *c = Some((pats.clone(), Rc::new(set)));
+        }
+        c.as_ref().unwrap().1.clone()
+    });
+    KeyHits {
+        index: pats.into_iter().enumerate().map(|(i, p)| (p, i)).collect(),
+        entries: ctx.entries.iter().map(|e| set.matches(&e.text)).collect(),
+        plan: ctx.plan.iter().map(|p| set.matches(&p.text)).collect(),
     }
-    let Ok(rx) = regex::RegexBuilder::new(&keys.join("|")).case_insensitive(true).build() else { return };
+}
+
+fn attach_log(ctx: &Ctx, hits: &KeyHits, node: &mut Obj) {
+    let Some(&k) = key_pattern(&Value::Object(node.clone())).and_then(|p| hits.index.get(&p)) else { return };
     let leaf = node.get("leaf") == Some(&Value::Bool(true));
     let limit = if leaf { 12 } else { 40 };
-    let hap: Vec<&Entry> = ctx.entries.iter().filter(|e| rx.is_match(&e.text)).collect();
+    let hap: Vec<&Entry> = ctx.entries.iter().zip(&hits.entries).filter(|(_, m)| m.matched(k)).map(|(e, _)| e).collect();
     let from = hap.len().saturating_sub(limit);
     node.insert(
         "happened".into(),
@@ -1081,7 +1164,7 @@ fn attach_log(ctx: &Ctx, node: &mut Obj) {
     let mut seen = HashSet::new();
     let mut next: Vec<Value> = node.get("next").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut extra = 0;
-    for p in ctx.plan.iter().filter(|p| p.date >= ctx.today && !p.done && !p.dropped && rx.is_match(&p.text)) {
+    for (p, _) in ctx.plan.iter().zip(&hits.plan).filter(|(p, m)| p.date >= ctx.today && !p.done && !p.dropped && m.matched(k)) {
         if extra >= 8 || !seen.insert((p.date, p.text.clone())) {
             continue;
         }
@@ -1105,6 +1188,9 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         let parent = s(spec, "parent").and_then(|p| by_cfg.get(p)).cloned();
         if s(spec, "parent").is_some() && parent.is_none() {
             problems.push(format!("node {title:?}: parent {:?} not found (define parents first)", s(spec, "parent").unwrap()));
+        }
+        if s(spec, "parent").is_none() && root.is_some() {
+            problems.push(format!("node {title:?} has no parent, but the root is already defined: it is not shown"));
         }
         let id = tree.add(parent.as_deref(), obj(json!({
             "id": s(spec, "id"), "title": title, "note": s(spec, "note"), "summary": s(spec, "summary"),
@@ -1130,6 +1216,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         }
     }
     let ids: Vec<String> = tree.nodes.keys().cloned().collect();
+    let hits = key_hits(ctx, &tree.nodes);
     for id in &ids {
         let node = tree.nodes[id].as_object_mut().unwrap();
         let leaf = node.get("leaf") == Some(&Value::Bool(true));
@@ -1139,7 +1226,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
                 let (_, body) = md::frontmatter(&text);
                 node.insert("summary".into(), json!(md::first_paragraph(body, 400)));
             }
-        attach_log(ctx, node);
+        attach_log(ctx, &hits, node);
     }
     if let Some(r) = &root {
         rollup(&mut tree.nodes, r, false);
@@ -1172,8 +1259,8 @@ fn day_view(ctx: &Ctx, day: NaiveDate) -> Value {
 /// Every day with something on it, from the start of the log window to `days_ahead`
 /// (default 21) days ahead, today always included.
 pub fn build_days(ctx: &Ctx) -> Vec<Value> {
-    let back = u(&ctx.cfg["daily"], "lookback_days", 21) as i64;
-    let ahead = u(&ctx.cfg["today"], "days_ahead", 21) as i64;
+    let back = lookback(ctx.cfg);
+    let ahead = u(&ctx.cfg["today"], "days_ahead", 21).min(MAX_DAYS) as i64;
     let (lo, hi) = (ctx.today - Duration::days(back), ctx.today + Duration::days(ahead));
     let mut set: BTreeSet<NaiveDate> = BTreeSet::from([ctx.today]);
     set.extend(ctx.entries.iter().map(|e| e.date));
@@ -1187,7 +1274,7 @@ pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
     let (todays_plan, todays_log, checks) = (day["plan"].clone(), day["log"].clone(), day["checks"].clone());
     let mut counters = vec![];
     for nid in list(tcfg, "counters").into_iter().filter_map(Value::as_str) {
-        if let Some((id, n)) = nodes.iter().find(|(id, _)| id.ends_with(nid)) {
+        if let Some((id, n)) = nodes.iter().find(|(id, _)| id.as_str() == nid || id.rsplit('/').next() == Some(slug(nid).as_str())) {
             counters.push(json!({ "id": id, "title": n["title"], "metric": n["metric"], "pct": n["pct"] }));
         }
     }
@@ -1195,6 +1282,7 @@ pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
     let open = |p: &&PlanItem| !p.done && !p.dropped;
     json!({
         "date": iso(ctx.today), "label": ctx.locale.label(ctx.today),
+        "day_starts_at": n(&ctx.cfg["locale"], "day_starts_at").unwrap_or(5.0) as i64,
         "plan": todays_plan, "log": todays_log,
         "checks": checks, "counters": counters,
         "yesterday_open": ctx.plan.iter().filter(|p| p.date == yesterday).filter(open).count(),
@@ -1282,16 +1370,18 @@ pub fn build_in(cfg: &Value, now: NaiveDateTime, vault: Vault) -> Value {
     let locale = Locale::new(strings("months"), strings("weekdays"));
     let today = logical_today(now, n(loc, "day_starts_at").unwrap_or(5.0) as i64);
     let vault_name = vault.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![], regexes: RefCell::new(HashMap::new()) };
+    let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![] };
     ctx.entries = read_entries(&ctx);
     ctx.plan = read_plan(&ctx);
     let (nodes, root, problems) = build_tree(&ctx);
+    let days = build_days(&ctx);
+    let road = build_road(&ctx);
     json!({
         "title": s(cfg, "title").unwrap_or("Atlas"),
         "generated": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "today": build_today(&ctx, &nodes),
-        "days": build_days(&ctx),
-        "road": build_road(&ctx),
+        "days": days,
+        "road": road,
         "nodes": nodes, "root": root,
         "vault_name": s(cfg, "obsidian_vault").map(String::from).unwrap_or(vault_name),
         "problems": problems,

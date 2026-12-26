@@ -35,7 +35,7 @@ export function renderMd(src: string): string {
       const rows: string[] = [];
       while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       const cells = (r: string) => r.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|(?![^[]*\]\])/).map(c => c.trim());
-      const body = rows.filter(r => !/^\s*\|?\s*:?-{3,}/.test(r));
+      const body = rows.filter(r => !/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(r));
       out.push(`<table>${body.map((r, j) => `<tr>${cells(r).map(c => j === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table>`);
       continue;
     }

@@ -71,6 +71,7 @@ export interface PlanEntry { text: string; raw: string; done: boolean; dropped: 
 export interface Counter { id: string; title: string; metric: Metric | null; pct: number | null }
 
 export interface Today {
+  day_starts_at?: number;
   date: string;
   label: string;
   plan: PlanEntry[];

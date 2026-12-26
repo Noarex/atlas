@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").unwrap());
 static CHECK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap());
 static TABLE_SEP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$").unwrap());
+    LazyLock::new(|| Regex::new(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$").unwrap());
 static WIKILINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(#[^\]|]*)?(\|([^\]]+))?\]\]").unwrap());
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
@@ -19,7 +19,6 @@ static ITALIC: LazyLock<FRegex> =
     LazyLock::new(|| FRegex::new(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])").unwrap());
 static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`]*)`").unwrap());
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
-static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// Split a leading `---` block into flat key/value pairs and the body.
 pub fn frontmatter(text: &str) -> (Vec<(String, String)>, &str) {
@@ -166,7 +165,14 @@ pub struct CheckItem {
 pub fn checklist(text: &str) -> Vec<CheckItem> {
     let mut items = vec![];
     let mut stack: Vec<(usize, String)> = vec![];
+    let mut fenced = false;
     for (i, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if fenced {
+            continue;
+        }
         if let Some(h) = HEADING.captures(line) {
             let level = h[1].len();
             while stack.last().is_some_and(|(l, _)| *l >= level) {
@@ -189,16 +195,26 @@ pub fn checklist(text: &str) -> Vec<CheckItem> {
 
 /// Inline markdown to readable plain text.
 pub fn plain(s: &str) -> String {
-    let s = WIKILINK.replace_all(s, |c: &regex::Captures| {
-        c.get(4).or(c.get(1)).map(|m| m.as_str().to_string()).unwrap_or_default()
-    });
-    let s = IMAGE.replace_all(&s, "");
-    let s = LINK.replace_all(&s, "$1");
-    let s = BOLD.replace_all(&s, "$1");
-    let s = ITALIC.replace_all(&s, "$1");
-    let s = CODE.replace_all(&s, "$1");
-    let s = COMMENT.replace_all(&s, "");
-    SPACES.replace_all(&s, " ").trim().to_string()
+    use std::borrow::Cow;
+    // Each pattern needs a literal: without it the pass is skipped (most log text has none).
+    let mut s = Cow::Borrowed(s);
+    if s.contains("[[") {
+        s = WIKILINK.replace_all(&s, |c: &regex::Captures| {
+            c.get(4).or(c.get(1)).map(|m| m.as_str().to_string()).unwrap_or_default()
+        }).into_owned().into();
+    }
+    if s.contains("![") { s = IMAGE.replace_all(&s, "").into_owned().into(); }
+    if s.contains("](") { s = LINK.replace_all(&s, "$1").into_owned().into(); }
+    if s.contains("**") { s = BOLD.replace_all(&s, "$1").into_owned().into(); }
+    if s.contains('*') { s = ITALIC.replace_all(&s, "$1").into_owned().into(); }
+    if s.contains('`') { s = CODE.replace_all(&s, "$1").into_owned().into(); }
+    if s.contains("<!--") { s = COMMENT.replace_all(&s, "").into_owned().into(); }
+    let mut out = String::with_capacity(s.len());
+    for w in s.split_whitespace() {
+        if !out.is_empty() { out.push(' '); }
+        out.push_str(w);
+    }
+    out
 }
 
 /// True when the whole item is crossed out (~~like this~~).

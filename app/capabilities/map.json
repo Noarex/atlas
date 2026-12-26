@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "map",
-  "description": "The map page, served by the local Atlas server, may call the app's own window commands (open config, show in folder, choose another folder); no plugin APIs.",
+  "description": "The map page, served by the local Atlas server, may call the app's own window commands (open config, show in folder, choose another folder); and hand a clicked web link to the default browser; no other plugin APIs.",
   "windows": [
     "main"
   ],
@@ -13,6 +13,8 @@
   "permissions": [
     "allow-open-config",
     "allow-show-config",
-    "allow-change-folder"
+    "allow-change-folder",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }

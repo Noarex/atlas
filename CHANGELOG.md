@@ -11,6 +11,17 @@
   regularly), `activity`, `marks` and `logged`. `counter` can count or average its matches,
   `table` can average the last rows and tell whether they are rising.
 - `private` accepts exceptions: `"!Folder/Note.md"`.
+- Rebuilds take about a quarter less time from a cold start, and less again while running.
+  Phones get the data compressed (569 KB becomes about 160 KB on a large map).
+- Fixed: a bad `date_format` or day count in the config could stop live updates until a
+  restart; frequent writes in ignored folders could delay the minute check (new day, theme);
+  folders linked in a circle hung the server; notes with Windows line ends or a BOM were
+  misread; tasks inside code blocks were counted.
+- Fixed: a live update no longer scrolls the open note back or folds lines you opened;
+  a plan item after midnight belongs to the coming night; a frozen connection no longer
+  says "live"; `[[links]]` with `&` or `'` open; web links open from the desktop app.
+- `today.counters` matches a node's whole id or its last part, no longer any ending.
+- The page is served with a strict content security policy.
 
 ## 0.3.0
 

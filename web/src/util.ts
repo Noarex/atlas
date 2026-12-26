@@ -6,7 +6,7 @@ export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const $ = <T extends Element = HTMLElement>(q: string, el: ParentNode = document) => el.querySelector<T>(q as string) as T | null;
 export const $$ = <T extends Element = HTMLElement>(q: string, el: ParentNode = document) => [...el.querySelectorAll<T>(q)];
 
-const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
 export function esc(s: unknown): string {
   return String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
 }
@@ -16,7 +16,7 @@ export function inline(s: string): string {
   let h = esc(s);
   h = h.replace(/!\[\[([^\]]+)\]\]/g, '<span class="muted">[image: $1]</span>');
   h = h.replace(/\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/g,
-    (_m, t: string, _a: string, l: string) => `<a class="wiki" data-wiki="${esc(t.trim())}">${l || t}</a>`);
+    (_m, t: string, _a: string, l: string) => `<a class="wiki" data-wiki="${t.trim()}">${l || t}</a>`);
   h = h.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   h = h.replace(/`([^`]+)`/g, "<code>$1</code>");
   h = h.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");

@@ -7,7 +7,7 @@
   --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", ui-monospace, monospace;
 }
 * { box-sizing: border-box; border-radius: 0 !important; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overscroll-behavior-x: none; }
 body {
   background: var(--bg_alt); color: var(--text); font: 13px/1.55 var(--mono);
   display: grid; grid-template-rows: auto 1fr auto; overflow: hidden;

@@ -1,0 +1,134 @@
+//! Notes and configs that are unusual but real: Windows files, linked folders, odd values.
+
+use atlas_core::model;
+use chrono::{NaiveDate, NaiveDateTime};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+struct Notes(PathBuf);
+
+impl Notes {
+    fn new(name: &str) -> Notes {
+        let dir = std::env::temp_dir().join(format!("atlas-robust-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Notes(dir.canonicalize().unwrap())
+    }
+    fn put(&self, rel: &str, text: &str) -> &Notes {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        self
+    }
+    fn build(&self, mut cfg: Value) -> Value {
+        cfg["vault"] = json!(self.0.to_str().unwrap());
+        model::build(&cfg, now())
+    }
+    fn metric(&self, spec: Value) -> Value {
+        let d = self.build(json!({ "node": [{ "id": "x", "title": "X", "metric": spec }] }));
+        d["nodes"].as_object().unwrap().values().next().unwrap()["metric"].clone()
+    }
+    fn vault(&self, private: &[&str]) -> model::Vault {
+        model::Vault::new(&self.0, &private.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+    }
+}
+
+impl Drop for Notes {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn now() -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2027, 1, 10).unwrap().and_hms_opt(15, 0, 0).unwrap()
+}
+
+#[test]
+fn windows_line_ends_and_bom() {
+    let n = Notes::new("crlf");
+    n.put("S.md", "\u{feff}# Goals\r\n\r\nblocks: 3\r\n");
+    let m = n.metric(json!({ "kind": "counter", "file": "S.md", "section": "Goals", "pattern": r"^blocks: (?P<value>\d+)$", "target": 6 }));
+    assert_eq!((m["value"].as_f64(), m["pct"].as_f64()), (Some(3.0), Some(0.5)));
+}
+
+#[test]
+fn tasks_in_a_code_block_are_not_tasks() {
+    let n = Notes::new("fence");
+    n.put("S.md", "- [x] real\n```\n- [ ] example\n```\n- [ ] real too\n");
+    assert_eq!(n.metric(json!({ "kind": "checklist", "file": "S.md" }))["pct"], json!(0.5));
+}
+
+#[test]
+fn odd_values_do_not_panic() {
+    let n = Notes::new("odd");
+    n.put("D/2027-01-10.md", "- (09:00) Run\n");
+    for cfg in [
+        json!({ "daily": { "path": "D/{date}.md", "date_format": "%Y-%m-%d %H" } }),
+        json!({ "daily": { "path": "D/{date}.md", "date_format": "%Q" } }),
+        json!({ "today": { "days_ahead": 100_000_000u64 } }),
+        json!({ "daily": { "path": "D/{date}.md", "lookback_days": 5_000_000_000u64 } }),
+    ] {
+        let mut cfg = cfg;
+        cfg["node"] = json!([{ "title": "R", "metric": { "kind": "activity", "pattern": "Run", "days": 9_000_000_000u64 } }]);
+        assert_eq!(n.build(cfg)["today"]["date"], "2027-01-10");
+    }
+}
+
+#[test]
+fn activity_window_longer_than_the_days_read() {
+    let n = Notes::new("window");
+    for back in (0..60).step_by(2) {
+        let d = now().date() - chrono::Duration::days(back);
+        n.put(&format!("D/{d}.md"), "- (09:00) Run\n");
+    }
+    let spec = json!([{ "title": "R", "metric": { "kind": "activity", "pattern": "Run", "days": 30 } }]);
+    let d = n.build(json!({ "daily": { "path": "D/{date}.md", "lookback_days": 21 }, "node": spec }));
+    let m = &d["nodes"].as_object().unwrap().values().next().unwrap()["metric"];
+    assert_eq!((m["value"].as_f64(), m["target"].as_f64()), (Some(11.0), Some(22.0)));
+}
+
+#[test]
+fn counters_match_whole_names_and_a_second_root_is_reported() {
+    let n = Notes::new("counters");
+    let d = n.build(json!({ "today": { "counters": ["math", "Study Blocks"] }, "node": [
+        { "id": "r", "title": "Root" },
+        { "id": "applied-math", "title": "Applied", "parent": "r" },
+        { "id": "math", "title": "Math", "parent": "r" },
+        { "id": "Study Blocks", "title": "Blocks", "parent": "r" },
+        { "title": "Lost" },
+    ] }));
+    let titles: Vec<&str> = d["today"]["counters"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Math", "Blocks"]);
+    assert!(d["problems"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("Lost")), "{}", d["problems"]);
+}
+
+#[test]
+fn patterns_match_like_paths() {
+    let n = Notes::new("glob");
+    for f in ["A.md", "a/B.md", "a/b/C.md", "a/b/c/D.md", "a/x.txt", ".trash/E.md", "p/F.md", "p/open/G.md"] {
+        n.put(f, "x");
+    }
+    let v = n.vault(&["p", "!p/open"]);
+    assert_eq!(v.glob("*.md"), ["A.md"]);
+    assert_eq!(v.glob("a/*.md"), ["a/B.md"]);
+    assert_eq!(v.glob("a/*/*.md"), ["a/b/C.md"]);
+    assert_eq!(v.glob("a/**/*.md"), ["a/B.md", "a/b/C.md", "a/b/c/D.md"]);
+    assert_eq!(v.glob("a/B.md"), ["a/B.md"]);
+    assert_eq!(v.glob("missing/*.md"), Vec::<String>::new());
+    assert_eq!(v.glob("**/*.md"), ["A.md", "a/B.md", "a/b/C.md", "a/b/c/D.md", "p/open/G.md"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_folders_are_followed_but_never_in_circles_or_outside() {
+    use std::os::unix::fs::symlink;
+    let (n, out) = (Notes::new("links"), Notes::new("outside"));
+    out.put("Secret.md", "x");
+    n.put("a/A.md", "x").put("b/B.md", "x");
+    symlink(".", n.0.join("loop1")).unwrap();
+    symlink(".", n.0.join("a/loop2")).unwrap();
+    symlink("../b", n.0.join("a/to-b")).unwrap();
+    symlink("../a", n.0.join("b/to-a")).unwrap();
+    symlink(&out.0, n.0.join("away")).unwrap();
+    assert_eq!(n.vault(&[]).glob("**/*.md"), ["a/A.md", "a/to-b/B.md", "b/B.md", "b/to-a/A.md"]);
+}
