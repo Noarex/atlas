@@ -12,7 +12,35 @@ export interface Metric {
   context?: string;
   series?: Point[];
   error?: string;
+  parts?: Part[];
+  totals?: Point[];
+  names?: string[];
 }
+
+/** One measure inside a composite metric. */
+export interface Part {
+  name: string;
+  weight: number;
+  pct: number | null;
+  text: string | null;
+  context: string | null;
+  series?: Point[] | null;
+  totals?: Point[] | null;
+  target?: number | null;
+  error?: string | null;
+}
+
+/** Plan, log and checks of one day (home day navigation). */
+export interface DayView {
+  date: string;
+  label: string;
+  plan: PlanEntry[];
+  log: { time: string; text: string; source: string }[];
+  checks: Check[];
+}
+
+/** date → node id → [pct, value, part pcts?]. A missing day is a gap, not 0. */
+export type History = Record<string, Record<string, [number | null, number | null, Record<string, number>?]>>;
 
 export interface LogItem { date: string; time: string; text: string; source?: string }
 export interface NextItem { date: string; text: string; source?: string | null }
@@ -62,6 +90,8 @@ export interface Data {
   generated: string;
   tag: string;
   today: Today;
+  days?: DayView[];
+  history_tag?: string;                 // changes when /api/history has something new
   nodes: Record<string, Node>;
   root: string | null;
   road: Milestone[];

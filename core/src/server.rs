@@ -27,6 +27,13 @@ pub struct Shared {
 struct State {
     tag: String,
     body: Arc<Vec<u8>>,
+    history: Arc<Vec<u8>>,
+}
+
+fn tag_of(bytes: &[u8]) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 fn now() -> chrono::NaiveDateTime {
@@ -42,28 +49,37 @@ impl Shared {
         {
             p.insert(0, json!(format!("config edit not applied, still using the last good one: {e}")));
         }
+        // Keep a dated record of progress (not when the clock is pinned for a demo).
+        let hfile = crate::history::path(&self.cfg_path);
+        let mut hist = crate::history::load(&hfile);
+        if std::env::var_os("ATLAS_NOW").is_none()
+            && let Some(date) = data["today"]["date"].as_str().map(String::from)
+            && crate::history::put(&mut hist, &date, crate::history::record(&data))
+            && let Err(e) = crate::history::save(&hfile, &hist)
+            && let Some(p) = data["problems"].as_array_mut()
+        {
+            p.push(json!(format!("cannot write the progress history: {e}")));
+        }
+        // The history only grows, so it is served on its own and fetched again when its tag changes.
+        let hist = serde_json::to_vec(&hist).unwrap_or_default();
+        data["history_tag"] = json!(tag_of(&hist));
         data["config_path"] = json!(self.cfg_path.display().to_string());
         let generated = data.as_object_mut().and_then(|o| o.remove("generated"));
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_vec(&data).unwrap_or_default().hash(&mut h);
-        let tag = format!("{:016x}", h.finish());
+        let tag = tag_of(&serde_json::to_vec(&data).unwrap_or_default());
         data["generated"] = generated.unwrap_or(Value::Null);
         data["tag"] = json!(tag);
         let mut st = self.state.lock().unwrap();
         if st.tag != tag {
             st.tag = tag;
             st.body = Arc::new(serde_json::to_vec(&data).unwrap_or_default());
+            st.history = Arc::new(hist);
             self.changed.notify_all();
         }
     }
 
     fn vault(&self) -> model::Vault {
         let cfg = self.cfg.read().unwrap();
-        let private: Vec<String> = crate::spec::list(&cfg, "private")
-            .into_iter()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect();
-        model::Vault::new(Path::new(s(&cfg, "vault").unwrap_or(".")), &private)
+        model::Vault::new(Path::new(s(&cfg, "vault").unwrap_or(".")), &model::private(&cfg))
     }
 
     /// Wikilink target → note path (by file name or by path without `.md`).
@@ -150,10 +166,7 @@ fn watch(shared: Arc<Shared>) {
                 }
             }
         }
-        let private: Vec<String> = {
-            let cfg = shared.cfg.read().unwrap();
-            crate::spec::list(&cfg, "private").into_iter().filter_map(|v| v.as_str().map(String::from)).collect()
-        };
+        let notes = shared.vault();
         let paths: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
         let config_changed = paths.iter().any(|p| **p == shared.cfg_path);
         let relevant = timed_out
@@ -162,9 +175,7 @@ fn watch(shared: Arc<Shared>) {
                 Some(*p) == theme.as_ref()
                     || p.strip_prefix(&vault).is_ok_and(|rel| {
                         let r = rel.to_string_lossy();
-                        !rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-                            && !private.iter().any(|pr| r.starts_with(pr.as_str()))
-                            && (r.ends_with(".md") || p.is_dir() || !p.exists())
+                        notes.allowed(&r) && (r.ends_with(".md") || p.is_dir() || !p.exists())
                     })
             });
         if config_changed {
@@ -299,6 +310,10 @@ fn handle(shared: &Shared, req: Request) {
             } else {
                 send(req, 200, "application/json; charset=utf-8", body.to_vec(), &[("ETag", &cur)]);
             }
+        }
+        "/api/history" => {
+            let body = shared.state.lock().unwrap().history.clone();
+            send(req, 200, "application/json; charset=utf-8", body.to_vec(), &[]);
         }
         "/api/note" => {
             let rel = q.get("path").cloned().unwrap_or_default();

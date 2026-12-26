@@ -174,14 +174,33 @@ parent = "life"
 title = "Spanish"
 note = "Languages/Spanish.md"
 keywords = ["Spanish"]
-[node.metric]
+[node.metric]                   # how it is going: done, how well, how regularly
+kind = "composite"
+[[node.metric.part]]
+name = "chapters"
+weight = 0.35
+kind = "counter"
+file = "Languages/Spanish.md"
+pattern = 'Chapters passed: (?P<value>\d+)/(?P<target>\d+)'
+unit = "chapters"
+[[node.metric.part]]
+name = "scores"
+weight = 0.35
 kind = "table"
 file = "Languages/Spanish.md"
 value_col = 2
 pattern = '\(%(?P<value>\d+)\)'
+aggregate = "mean"
+last = 3
 target = 90
 unit = "%"
-label = "last round"
+[[node.metric.part]]
+name = "practice"
+weight = 0.3
+kind = "activity"
+pattern = '(?i)spanish.*✓'
+days = 14
+target = 10
 [node.children]
 kind = "table"
 file = "Languages/Spanish.md"
@@ -228,3 +247,13 @@ kind = "counter"
 file = "Goals.md"
 pattern = 'Books counter: (?P<value>\d+)/(?P<target>\d+)'
 unit = "books"
+
+[[node]]
+id = "reading-now"
+parent = "books"
+title = "Reading now"
+keywords = ["reading"]
+[node.metric]
+kind = "logged"
+pattern = '(?i)reading ✓ (?P<name>\D+?) p\. (?:(?P<from>\d+) → )?(?P<value>\d+)'
+unit = "p."

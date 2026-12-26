@@ -1,6 +1,6 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
-import type { Data, Metric, Milestone, Node, PlanEntry, Today } from "./types";
+import type { Data, DayView, History, Metric, Milestone, Node, Part, PlanEntry, Point, Today } from "./types";
 import { $, $$, DAYS, MONTHS, bar, color, dlabel, esc, inline, norm, parseISO, pct, rel } from "./util";
 
 type View = "home" | "tree" | "road" | "progress";
@@ -18,7 +18,12 @@ const S = {
   notes: new Map<string, string>(),
   lastSync: 0,
   error: "",
+  day: "",                         // the day shown on home ("" = today)
+  history: {} as History, historyTag: "",
+  range: "1m" as Range,            // chart range in the detail view
 };
+type Range = "1d" | "1w" | "1m" | "1y" | "all";
+const RANGES: Range[] = ["1d", "1w", "1m", "1y", "all"];
 
 const D = (): Data => S.data!;
 const N = (id: string): Node => D().nodes[id];
@@ -72,12 +77,24 @@ async function load(tag: string, wait: number): Promise<void> {
   const first = !S.data;
   S.data = j as Data;
   S.notes.clear();
+  void loadHistory();
   applyTheme();
   clock();
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
   if (first && D().root) S.open.add(D().root!);
   if (first) route(); else render(true);
   if (first && location.search.includes("bench")) bench();
+}
+
+/** The dated progress record grows with time, so it is only fetched when it changed. */
+async function loadHistory(): Promise<void> {
+  const tag = D().history_tag ?? "";
+  if (tag === S.historyTag) return;
+  const r = await fetch("/api/history").catch(() => null);
+  if (!r?.ok) return;            // tried again with the next change
+  S.history = await r.json() as History;
+  S.historyTag = tag;
+  if (S.view === "tree" || S.view === "progress") render(true);
 }
 
 /** `?bench`: time each view's render and print it to the console (used to check the speed targets). */
@@ -183,8 +200,65 @@ function mtext(m: Metric | null | undefined): string {
 }
 
 // ---- home
+// ---- days: step through yesterday / tomorrow on home
+const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function shiftDay(iso: string, n: number): string {
+  const d = parseISO(iso);
+  d.setDate(d.getDate() + n);
+  return isoDay(d);
+}
+function dayBounds(): [string, string] {
+  const ds = (D().days ?? []).map(d => d.date);
+  const t = D().today.date;
+  return [ds[0] && ds[0] < t ? ds[0] : t, ds.length && ds[ds.length - 1] > t ? ds[ds.length - 1] : t];
+}
+function stepDay(n: number): void {
+  const [lo, hi] = dayBounds();
+  const cur = S.day || D().today.date;
+  const next = shiftDay(cur, n);
+  if (next < lo || next > hi) return;
+  S.day = next === D().today.date ? "" : next;
+  render();
+}
+function dayNav(date: string): string {
+  const [lo, hi] = dayBounds();
+  const t = D().today.date;
+  const diff = Math.round((parseISO(date).getTime() - parseISO(t).getTime()) / 86400000);
+  const name = diff === 0 ? "today" : diff === -1 ? "yesterday" : diff === 1 ? "tomorrow" : diff < 0 ? `${-diff} days ago` : `in ${diff} days`;
+  return `<span class="daynav"><button class="btn" data-day="-1" ${date <= lo ? "disabled" : ""} title="previous day (←)">‹</button>
+    <b>${name}</b> ${dlabel(date, true)}
+    <button class="btn" data-day="1" ${date >= hi ? "disabled" : ""} title="next day (→)">›</button>
+    ${diff ? '<button class="btn" data-day="0" title="back to today (t)">today</button>' : ""}</span>`;
+}
+function otherDay(date: string): string {
+  const t = D().today;
+  const d: DayView = (D().days ?? []).find(x => x.date === date) ?? { date, label: date, plan: [], log: [], checks: [] };
+  const past = date < t.date;
+  const checks = d.checks.map(c => `<span class="check ${c.done ? "done" : ""}" title="${esc(c.text ?? "not logged that day")}">
+      <span class="box">[${c.done ? "x" : " "}]</span> ${esc(c.name)}${c.time ? `<span class="t">${c.time}</span>` : ""}</span>`).join("");
+  const item = (p: PlanEntry) => {
+    const box = p.done ? "x" : p.dropped ? "~" : " ";
+    const tag = past && !p.done && !p.dropped ? '<span class="tag warn">not done</span>' : "";
+    return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""}"><span class="box">[${box}]</span><span class="txt clamp">${inline(p.raw || p.text).replace(/^\s*(✓|✅)\s*/, "")}</span>${tag}</li>`;
+  };
+  const done = d.plan.filter(p => p.done).length;
+  const plan = d.plan.length ? `<ul class="plain plan">${d.plan.map(item).join("")}</ul>` : `<div class="nodata">no plan row for this day</div>`;
+  const log = d.log.length
+    ? `<ul class="plain log">${[...d.log].reverse().map(e => `<li><span class="time">${e.time}</span><span>${inline(e.text)}</span></li>`).join("")}</ul>`
+    : `<div class="nodata">${past ? "nothing logged that day" : "the log fills in on the day"}</div>`;
+  return `<div class="grid home"><div class="stack">
+      <section class="panel"><h2>${dayNav(date)}<span class="spacer"></span><span>${!past ? "planned" : d.plan.length ? `${done}/${d.plan.length} planned items done` : ""}</span></h2>
+        ${past ? `<div class="checks">${checks || '<span class="nodata">no daily checks configured</span>'}</div>` : ""}
+        <div class="section-title">plan</div>${plan}
+      </section>
+      ${past ? `<section class="panel"><h2>log <b>${d.log.length}</b> entries</h2>${log}</section>` : ""}
+    </div>
+    <div class="stack"><section class="panel"><h2>map<span class="spacer"></span><a data-view="tree">open tree →</a></h2>${miniTree()}</section></div></div>`;
+}
+
 function home(): string {
   const t = D().today;
+  if (S.day && S.day !== t.date) return otherDay(S.day);
   const checks = t.checks.map(c => `<span class="check ${c.done ? "done" : ""}" title="${esc(c.text ?? "not logged yet today")}">
       <span class="box">[${c.done ? "x" : " "}]</span> ${esc(c.name)}${c.time ? `<span class="t">${c.time}</span>` : ""}</span>`).join("");
   const counters = t.counters.map(c => {
@@ -204,7 +278,7 @@ function home(): string {
     .map(r => `<li><span class="d">${rel(r.days)}</span><span>${esc(r.label)} <span class="muted">· ${dlabel(r.date)}</span></span></li>`).join("");
   return `<div class="grid home">
     <div class="stack">
-      <section class="panel"><h2>today <b>${dlabel(t.date, true)}</b><span class="spacer"></span><span>the day ends when you sleep</span></h2>
+      <section class="panel"><h2>${dayNav(t.date)}<span class="spacer"></span><span>the day ends when you sleep</span></h2>
         <div class="checks">${checks || '<span class="nodata">no daily checks configured</span>'}</div>
         ${counters}
         <div class="section-title">plan</div>${plan}
@@ -316,7 +390,7 @@ function detail(n: Node | undefined): string {
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
     <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">average of ${n.children.length} parts</span>` : mtext(m)}${state}</div>
     ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}
-    ${m?.series ? spark(m) : ""}${tabs}`;
+    ${m?.series && !m.parts ? spark(m) : ""}${tabs}`;
   if (S.tab === "note" && note) return head + `<div class="note" id="note" data-path="${esc(note)}">loading ${esc(note)}…</div>`;
 
   const kids = n.children.map(N);
@@ -326,6 +400,8 @@ function detail(n: Node | undefined): string {
   const list = (arr: Node[]) => `<ul class="plain kids">${arr.map(k => `<li data-sel="${esc(k.id)}">${bar(k.pct, 8, k.calm)}<span class="k">${esc(k.title)}
       ${k.metric?.text ? `<span class="muted"> · ${esc(k.metric.text)}</span>` : ""}${k.date ? `<span class="muted"> · ${esc(k.date)}</span>` : ""}</span>${pct(k.pct, k.calm)}</li>`).join("")}</ul>`;
   let body = n.summary ? `<div class="summary">${inline(n.summary)}</div>` : "";
+  if (m?.parts?.length) body += partsList(m.parts);
+  body += charts(n);
   if (n.details?.length) body += `<div class="section-title">record</div><ul class="plain det">${n.details.map(d => `<li>${inline(d)}</li>`).join("")}</ul>`;
   body += `<div class="section-title">next</div>` + (n.next.length
     ? `<ul class="plain next">${n.next.map(x => `<li><span class="d">${dlabel(x.date)}</span><span>${inline(x.text)}</span></li>`).join("")}</ul>`
@@ -339,6 +415,100 @@ function detail(n: Node | undefined): string {
     ? `<ul class="plain hap">${n.happened.map(h => `<li><span class="d">${dlabel(h.date)} ${h.time}</span><span>${inline(h.text)}</span></li>`).join("")}</ul>`
     : '<div class="nodata">no matching log entries in the last weeks</div>');
   return head + body;
+}
+
+// ---- how a composite is calculated, and the charts over time
+function partsList(parts: Part[]): string {
+  const total = parts.reduce((a, p) => a + (p.pct != null ? p.weight : 0), 0) || 1;
+  return `<div class="section-title">how it is calculated</div>
+    <div class="muted hint">weighted average; a part without data is left out, not counted as 0</div>
+    <ul class="plain parts">${parts.map(p => {
+      const share = p.pct != null && p.weight > 0 ? `${Math.round((p.weight / total) * 100)}%` : p.weight > 0 ? "no data" : "info";
+      return `<li>${bar(p.pct, 10)}<span class="k">${esc(p.name)} <span class="muted">· ${share}</span>
+        ${p.error ? `<span class="bad"> ${esc(p.error)}</span>` : p.text ? ` · ${esc(p.text)}` : ""}${p.context ? `<span class="muted"> · ${esc(p.context)}</span>` : ""}</span>${pct(p.pct)}</li>`;
+    }).join("")}</ul>`;
+}
+
+const LINE_COLORS = ["var(--accent)", "var(--cyan)", "var(--magenta)", "var(--blue)", "var(--orange)", "var(--green)", "var(--red)"];
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+interface Line { name: string; pts: Point[]; color: string; gaps: boolean }
+
+function rangeStart(all: string[]): string {
+  const t = D().today.date;
+  const back = { "1d": 0, "1w": 6, "1m": 29, "1y": 364, all: -1 }[S.range];
+  if (back >= 0) return shiftDay(t, -back);
+  return all.length ? all.reduce((a, b) => (a < b ? a : b)) : t;
+}
+
+/** A dotted line chart over dates. `gaps`: a missing day breaks the line (daily records). */
+function lineChart(title: string, lines: Line[], unit = "", fixed?: [number, number]): string {
+  const xs = lines.flatMap(l => l.pts.map(p => p.x));
+  const lo = rangeStart(xs), hi = D().today.date;
+  const shown = lines.map(l => ({ ...l, pts: l.pts.filter(p => p.x >= lo && p.x <= hi) })).filter(l => l.pts.length);
+  if (!shown.length) return "";
+  const ys = shown.flatMap(l => l.pts.map(p => p.y));
+  let [ymin, ymax] = fixed ?? [Math.min(...ys), Math.max(...ys)];
+  if (ymin === ymax) { ymin -= 1; ymax += 1; }
+  const W = 640, H = 130, L = 34, R = 6, T = 8, B = 16;
+  const t0 = parseISO(lo).getTime(), t1 = parseISO(hi).getTime();
+  const X = (x: string) => t1 === t0 ? (L + W - R) / 2 : L + ((parseISO(x).getTime() - t0) / (t1 - t0)) * (W - L - R);
+  const Y = (y: number) => T + (1 - (y - ymin) / (ymax - ymin)) * (H - T - B);
+  const f = (v: number) => (Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1));
+  let svg = `<line x1="${L}" x2="${W - R}" y1="${Y(ymin)}" y2="${Y(ymin)}" stroke="var(--overlay)"/>`
+    + `<text x="${L - 4}" y="${Y(ymax) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${f(ymax)}${unit}</text>`
+    + `<text x="${L - 4}" y="${Y(ymin)}" text-anchor="end" font-size="10" fill="var(--muted)">${f(ymin)}${unit}</text>`
+    + `<text x="${L}" y="${H - 3}" font-size="10" fill="var(--muted)">${dlabel(lo)}</text>`
+    + `<text x="${W - R}" y="${H - 3}" text-anchor="end" font-size="10" fill="var(--muted)">${dlabel(hi)}</text>`;
+  for (const l of shown) {
+    const pts = [...l.pts].sort((a, b) => (a.x < b.x ? -1 : 1));
+    let d = "";
+    pts.forEach((p, i) => {
+      const gap = i > 0 && l.gaps && shiftDay(pts[i - 1].x, 1) < p.x;
+      d += `${i === 0 || gap ? "M" : "L"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)} `;
+    });
+    svg += `<path d="${d}" fill="none" stroke="${l.color}" stroke-width="1.5" stroke-dasharray="2 3"/>`;
+    svg += pts.map(p => `<rect x="${X(p.x) - 2}" y="${Y(p.y) - 2}" width="4" height="4" fill="${l.color}"><title>${esc(p.x)} · ${esc(l.name)}${p.label && p.label !== l.name ? " · " + esc(p.label) : ""}: ${f(p.y)}${unit}</title></rect>`).join("");
+  }
+  const legend = shown.length > 1 || shown[0].name ? `<div class="legend">${shown.map(l => `<span><i style="background:${l.color}"></i>${esc(l.name)}</span>`).join("")}</div>` : "";
+  return `<div class="chart"><div class="muted">${esc(title)}</div><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${svg}</svg>${legend}</div>`;
+}
+
+function byLabel(name: string, pts: Point[], start: number): Line[] {
+  const groups = new Map<string, Point[]>();
+  for (const p of pts) if (ISO.test(p.x)) groups.set(p.label ?? "", [...(groups.get(p.label ?? "") ?? []), p]);
+  if (groups.size <= 1 || groups.size > 7) return [{ name, pts: pts.filter(p => ISO.test(p.x)), color: LINE_COLORS[start % LINE_COLORS.length], gaps: false }];
+  return [...groups].map(([k, v], i) => ({ name: k || name, pts: v, color: LINE_COLORS[(start + i) % LINE_COLORS.length], gaps: false }));
+}
+
+function charts(n: Node): string {
+  const h = S.history;
+  const m = n.metric;
+  const days = Object.keys(h).filter(d => h[d][n.id]);
+  const out: string[] = [];
+  // progress over time: the node, and each part of a composite
+  const prog: Line[] = [{ name: "progress", color: n.calm ? "var(--blue)" : "var(--accent)", gaps: true,
+    pts: days.filter(d => h[d][n.id][0] != null).map(d => ({ x: d, y: Math.round((h[d][n.id][0] as number) * 100) })) }];
+  (m?.parts ?? []).forEach((p, i) => {
+    if (!p.weight) return;
+    const pts = days.filter(d => h[d][n.id][2]?.[p.name] != null).map(d => ({ x: d, y: Math.round(h[d][n.id][2]![p.name] * 100) }));
+    if (pts.length) prog.push({ name: p.name, pts, color: LINE_COLORS[(i + 1) % LINE_COLORS.length], gaps: true });
+  });
+  out.push(lineChart("progress %, one point per recorded day", prog, "%", [0, 100]));
+  // the measured values themselves
+  if (m?.series?.length && !m.parts) out.push(lineChart(m.label || "value", byLabel(m.label || "value", m.series, 1), ""));
+  else if (!m?.parts && days.some(d => h[d][n.id][1] != null))
+    out.push(lineChart(m?.label || "value", [{ name: m?.label || "value", gaps: true, color: "var(--cyan)",
+      pts: days.filter(d => h[d][n.id][1] != null).map(d => ({ x: d, y: h[d][n.id][1] as number })) }]));
+  if (m?.totals?.length) out.push(lineChart("gained per day (all together)", [{ name: "all", pts: m.totals, color: "var(--green)", gaps: false }]));
+  (m?.parts ?? []).forEach((p, i) => {
+    if (p.series?.length && p.series.some(s => ISO.test(s.x)) && !/days/.test(p.text ?? ""))
+      out.push(lineChart(p.name, byLabel(p.name, p.series, i + 1)));
+    if (p.totals?.length) out.push(lineChart(`${p.name}: gained per day`, [{ name: "all", pts: p.totals, color: "var(--green)", gaps: false }]));
+  });
+  const body = out.filter(Boolean).join("");
+  const btns = RANGES.map(r => `<button class="btn ${S.range === r ? "on" : ""}" data-range="${r}">${r}</button>`).join("");
+  return `<div class="section-title">over time <span class="btns inline">${btns}</span></div>`
+    + (body || `<div class="nodata">no history in this range yet: one point is recorded each day Atlas runs (and \`atlas backfill\` fills past days from git)</div>`);
 }
 
 function spark(m: Metric): string {
@@ -518,8 +688,10 @@ function pickHit(id: string | undefined): void {
 
 // ------------------------------------------------------------ events
 document.addEventListener("click", e => {
-  const t = (e.target as Element).closest<HTMLElement>("[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
+  const t = (e.target as Element).closest<HTMLElement>("[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
   if (!t || !S.data) return;
+  if (t.dataset.day) { const k = +t.dataset.day; if (k) stepDay(k); else { S.day = ""; render(); } return; }
+  if (t.dataset.range) { S.range = t.dataset.range as Range; return render(true); }
   if (t.matches("#hits li")) return pickHit(t.dataset.id);
   if (t.dataset.totree) return go("tree", t.dataset.totree);
   if (t.dataset.view) return go(t.dataset.view as View);
@@ -568,13 +740,19 @@ document.addEventListener("keydown", e => {
     }
     return;
   }
-  if ((e.target as Element).matches("input,textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ((e.target instanceof Element && e.target.matches("input,textarea")) || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   if (k === "/") { e.preventDefault(); return openSearch(); }
   if (k === "c") return configPanel();
   if (/^[1-4]$/.test(k)) return go(VIEWS[+k - 1]);
   if (k === "Escape" && S.view === "progress" && S.psel) return go("progress");
   if (k === "Escape") return history.back();
+  if (S.view === "home") {
+    if (k === "ArrowLeft" || k === "h") { e.preventDefault(); return stepDay(-1); }
+    if (k === "ArrowRight" || k === "l") { e.preventDefault(); return stepDay(1); }
+    if ((k === "t" || k === "Home") && S.day) { e.preventDefault(); S.day = ""; return render(); }
+    return;
+  }
   if (k === "o" && S.view === "tree") { const p = S.notePath || N(S.sel)?.note; if (p) location.href = obsidian(p); return; }
   if (S.view !== "tree") return;
   const rows = visibleRows();
@@ -595,6 +773,15 @@ document.addEventListener("click", e => {
 });
 $("#q")!.addEventListener("input", e => searchHits((e.target as HTMLInputElement).value));
 window.addEventListener("hashchange", route);
+// swipe left / right on home steps through days (phones)
+let touch: { x: number; y: number } | null = null;
+document.addEventListener("touchstart", e => { touch = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+document.addEventListener("touchend", e => {
+  if (!touch || S.view !== "home" || !S.data) return;
+  const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+  touch = null;
+  if (Math.abs(dx) > 60 && Math.abs(dy) < 40) stepDay(dx < 0 ? 1 : -1);
+}, { passive: true });
 window.addEventListener("resize", () => { if (S.view === "road" || S.view === "home") drawRoads(); });
 
 clock();

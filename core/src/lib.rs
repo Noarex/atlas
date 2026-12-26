@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod config;
 pub mod dates;
+pub mod history;
 pub mod init;
 pub mod md;
 pub mod model;

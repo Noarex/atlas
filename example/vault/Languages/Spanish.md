@@ -1,5 +1,7 @@
 # Spanish
 
+Chapters passed: 4/12
+
 | Date | Round | Score |
 |---|---|---|
 | 30 Dec 2026 | Round 11 | 41/62 (%66) |

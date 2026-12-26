@@ -20,7 +20,7 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 | `title` | window and page title |
 | `vault` | the notes folder; `~` and paths relative to the config file work |
 | `obsidian_vault` | vault name for "open in Obsidian" links (default: the folder name) |
-| `private` | folders Atlas never reads or serves, e.g. `["Journal", "Finance/Taxes"]` |
+| `private` | folders Atlas never reads or serves, e.g. `["Journal", "Finance/Taxes"]`. `"!Journal/Plans.md"` makes an exception for one note or folder inside them |
 
 ## `[server]`
 
@@ -80,13 +80,15 @@ A markdown table whose first column is a date and second column the items of tha
 
 An item starting with `✓`, `✅` or `[x]` is done; a ~~struck~~ item is dropped.
 Today's items go to Home, the next three days below them, and items matching a node's
-`keywords` appear under that node as "next".
+`keywords` appear under that node as "next". If you move old rows to an archive note, add
+that note as a second `[[plan]]` so past days on Home still show what was planned.
 
 ## `[today]`
 
 ```toml
 [today]
 counters = ["study-blocks"]       # node ids whose metric is shown big on Home
+days_ahead = 21                   # how far ahead Home can step through planned days
 
 [[today.checks]]                  # ticked when today's log has a matching line
 name = "Reading"
@@ -141,12 +143,63 @@ score under a chapters-passed counter). Most kinds read `file` (+ optional `sect
 
 | kind | reads | example |
 |---|---|---|
-| `counter` | `value` (and `target`) groups; with several matches `pick = "last"` (default), `"first"` or `"max"`, or `order = ["week", "value"]` to take the highest by those groups. `target_pattern` reads the target from the same note (its `value` group), so a total kept in the note moves with it. A `week` group also draws a weekly history. | `pattern = 'W(?P<week>\d+): (?P<value>\d+)/(?P<target>\d+)'` → `3/8 blocks` |
+| `counter` | `value` (and `target`) groups; with several matches `pick = "last"` (default), `"first"`, `"max"`, `"mean"` (average of all) or `"count"` (how many matches), or `order = ["week", "value"]` to take the highest by those groups. `target_pattern` reads the target from the same note (its `value` group), so a total kept in the note moves with it. A `week` group also draws a weekly history. | `pattern = 'W(?P<week>\d+): (?P<value>\d+)/(?P<target>\d+)'` → `3/8 blocks` |
 | `checklist` | `- [ ]` / `- [x]` items in `file` (+ `section`), or in every note matching `glob` | `glob = "Projects/**/*.md"` → `12/40 tasks` |
-| `range` | a `value` (and `date`) group; `start` and `target` in the config give the percent | `80.6 kg → 75 kg`, `5.6 kg to go` |
-| `table` | numbers in column `value_col` (default 2) of table `table` (default 0), dates in `date_col`; `pattern` with a `value` group picks the number out of the cell; `target`, `keep` (history length, 30) | `74% (target 90%)` with a sparkline |
+| `range` | a `value` (and `date`) group; `start` and `target` in the config give the percent | `80.6 kg → 75 kg`, `5.6 kg to go`; with dates also a chart |
+| `table` | numbers in column `value_col` (default 2) of table `table` (default 0), dates in `date_col`; `pattern` with a `value` group picks the number out of the cell; `target`, `keep` (history length, 30). `aggregate = "mean"` with `last = 5` uses the average of the last rows and says whether it is rising | `74% (target 90%)` with a sparkline |
 | `latest` | the newest log line matching `pattern` (its `value` group, or the whole match); `strip` removes a pattern from it | `Spanish review round 13 ✓` |
 | `countdown` | a `date` group in a note, or `date = "2027-01-08"` in the config | `in 4 days` |
+| `activity` | on how many of the last `days` (14) something happened: log lines matching `pattern`, or the dates in a table (`file`, `table`, `date_col`). `target` = days you aim for. A missed day lowers it a little; there is no streak to lose. | `9/14 days (aim 10)` |
+| `marks` | right against wrong in a note's lines matching `pattern`: counts `good` (`✓`, `✅`) and `bad` (`✗`, `❌`) | `17 right / 5 wrong` |
+| `logged` | a number you write in the daily log: `value`, optional `from` (for "p. 18 → 21") and `name` (one line per book in the chart, plus the total per day) | `Dune p. 212` |
+| `composite` | several of the above weighted together (below) | |
+
+#### `composite`: more than one number
+
+One number rarely says how a goal is going. A composite puts together what was asked, what
+is done, how well, and how regularly:
+
+```toml
+[node.metric]
+kind = "composite"
+min_coverage = 0.5            # below this share of measured weight there is no percent
+
+[[node.metric.part]]
+name = "chapters"             # done, out of what is required
+weight = 0.35
+kind = "counter"
+file = "Languages/Spanish.md"
+pattern = 'Chapters: (?P<value>\d+)/(?P<target>\d+)'
+
+[[node.metric.part]]
+name = "scores"               # how well
+weight = 0.35
+kind = "table"
+file = "Languages/Spanish.md"
+pattern = '\(%(?P<value>\d+)\)'
+aggregate = "mean"
+last = 5
+target = 90
+
+[[node.metric.part]]
+name = "practice"             # how regularly
+weight = 0.3
+kind = "activity"
+pattern = '(?i)spanish.*✓'
+target = 10
+```
+
+A part is any metric with a `name` and a `weight` (default 1; `0` shows it without counting
+it). A part without data is left out of the average instead of counting as 0. Progress shows
+every part with its own bar and chart.
+
+### Progress over time
+
+While the server runs, Atlas writes each day's percent, value and parts of every node to
+`~/.local/share/atlas/history-<id>.json` (`%LOCALAPPDATA%\atlas` on Windows; one file per
+config, never inside the notes folder). The charts in Progress read it, together with the
+dates already in your notes. If the notes folder is a git repository, `atlas backfill` fills
+the days before that from the commits. A day without data is a gap in the chart, not a 0.
 
 ### `[node.children]`
 

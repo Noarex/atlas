@@ -4,17 +4,20 @@ use crate::{config, init, server, snapshot};
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub const COMMANDS: &[&str] = &["serve", "check", "dump", "init", "help", "-h", "--help", "-V", "--version"];
+pub const COMMANDS: &[&str] = &["serve", "check", "dump", "init", "backfill", "help", "-h", "--help", "-V", "--version"];
 
 const HELP: &str = "atlas: a read-only progress map for a folder of markdown notes
 
-usage: atlas [serve|check|dump|init] [--config PATH]
+usage: atlas [serve|check|dump|init|backfill] [--config PATH]
 
   serve          start the local server (default)
   check          print what Atlas reads from your notes, and any config problems
   dump           print the full JSON snapshot
   init [FOLDER]  write a starter config for a notes folder (default: your last
                  opened Obsidian vault); --force overwrites an existing config
+  backfill [DAYS] fill the progress history for past days from the notes' git
+                 history (all days since the first commit by default); --force
+                 rebuilds days that already have a record
 
 config: $ATLAS_CONFIG, else ~/.config/atlas/atlas.toml (%APPDATA%\\atlas\\atlas.toml on Windows)
 reference: docs/config.md";
@@ -81,6 +84,20 @@ pub fn run(args: Vec<String>) -> i32 {
         "dump" => {
             println!("{}", serde_json::to_string_pretty(&snapshot(&cfg, now)).unwrap());
             0
+        }
+        "backfill" => {
+            let days = rest.first().and_then(|d| d.parse().ok());
+            match crate::history::backfill(&cfg, &cfg_path, days, force) {
+                Ok((filled, skipped)) => {
+                    println!("history: {filled} days filled, {skipped} already recorded -> {}",
+                             crate::history::path(&cfg_path).display());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("atlas: {e}");
+                    1
+                }
+            }
         }
         "check" => {
             check(&snapshot(&cfg, now));

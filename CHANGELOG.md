@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- Home steps through days: `←` `→` (or `h` `l`), the buttons, or a swipe. Past days show
+  what was planned, done and logged; coming days show the plan; `t` returns to today.
+- Progress details have dated charts with ranges of a day, week, month, year or everything.
+- Atlas keeps a dated record of progress from now on, and `atlas backfill` fills earlier
+  days from the git history of the notes. Days without data stay a gap.
+- New metric kinds: `composite` (several weighted parts: what is done, how well, how
+  regularly), `activity`, `marks` and `logged`. `counter` can count or average its matches,
+  `table` can average the last rows and tell whether they are rising.
+- `private` accepts exceptions: `"!Folder/Note.md"`.
+
 ## 0.3.0
 
 - The tree starts folded: only the top areas show until you open them.

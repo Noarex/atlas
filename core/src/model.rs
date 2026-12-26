@@ -9,8 +9,10 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use fancy_regex::Regex;
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 
 pub const DEFAULT_ENTRY: &str =
@@ -23,16 +25,97 @@ type Obj = Map<String, Value>;
 pub struct Vault {
     pub root: PathBuf,
     private: Vec<String>,
+    /// `!path` entries of `private`: the exceptions inside a private folder.
+    public: Vec<String>,
     cache: RefCell<HashMap<String, Option<Rc<String>>>>,
+    /// Set when the notes are read as they were at a past git commit (`atlas backfill`).
+    git: Option<GitRev>,
+}
+
+/// The notes folder at one commit: file list from `git ls-tree`, contents through one
+/// long-lived `git cat-file --batch` (one process per day instead of one per file).
+pub struct GitRev {
+    rev: String,
+    prefix: String,
+    files: Vec<String>,
+    cat: RefCell<(Child, BufReader<ChildStdout>)>,
+}
+
+impl Drop for GitRev {
+    fn drop(&mut self) {
+        let mut c = self.cat.borrow_mut();
+        let _ = c.0.kill();
+        let _ = c.0.wait();
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// When the first commit of the notes repository was made (None: not a repository).
+pub fn first_commit(root: &Path) -> Option<NaiveDateTime> {
+    let out = git(root, &["log", "--reverse", "--format=%ct", "HEAD"]).ok()?;
+    let ts: i64 = out.lines().next()?.trim().parse().ok()?;
+    Some(chrono::DateTime::from_timestamp(ts, 0)?.with_timezone(&chrono::Local).naive_local())
+}
+
+/// Last commit made before `when` (local time), if the notes folder is in a git repository.
+pub fn commit_before(root: &Path, when: NaiveDateTime) -> Option<String> {
+    let at = when.format("%Y-%m-%d %H:%M:%S").to_string();
+    let r = git(root, &["rev-list", "-1", &format!("--before={at}"), "HEAD"]).ok()?;
+    Some(r.trim().to_string()).filter(|r| !r.is_empty())
 }
 
 impl Vault {
     pub fn new(root: &Path, private: &[String]) -> Vault {
         Vault {
             root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
-            private: private.iter().map(|p| format!("{}/", p.trim_matches('/'))).collect(),
+            private: private.iter().filter(|p| !p.starts_with('!')).map(|p| format!("{}/", p.trim_matches('/'))).collect(),
+            public: private.iter().filter_map(|p| p.strip_prefix('!')).map(|p| format!("{}/", p.trim_matches('/'))).collect(),
             cache: RefCell::new(HashMap::new()),
+            git: None,
         }
+    }
+
+    /// The notes as they were at commit `rev`.
+    pub fn at_commit(root: &Path, private: &[String], rev: &str) -> Result<Vault, String> {
+        let mut v = Vault::new(root, private);
+        let prefix = git(&v.root, &["rev-parse", "--show-prefix"])?.trim().to_string();
+        let mut files: Vec<String> = git(&v.root, &["-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "--full-tree", rev])?
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix.as_str()).map(String::from))
+            .collect();
+        files.sort();
+        let mut child = Command::new("git")
+            .arg("-C").arg(&v.root).args(["cat-file", "--batch"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|e| format!("git cat-file: {e}"))?;
+        let out = BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout")?);
+        v.git = Some(GitRev { rev: rev.to_string(), prefix, files, cat: RefCell::new((child, out)) });
+        Ok(v)
+    }
+
+    fn read_at(g: &GitRev, rel: &str) -> Option<String> {
+        // Only ask for files that exist: git answers a missing name with free text, not a header.
+        g.files.binary_search_by(|f| f.as_str().cmp(rel)).ok()?;
+        let mut c = g.cat.borrow_mut();
+        let (child, out) = &mut *c;
+        writeln!(child.stdin.as_mut()?, "{}:{}{}", g.rev, g.prefix, rel).ok()?;
+        child.stdin.as_mut()?.flush().ok()?;
+        let mut head = String::new();
+        out.read_line(&mut head).ok()?;
+        let mut parts = head.split_whitespace();
+        let (_, kind, size) = (parts.next()?, parts.next()?, parts.next()?);
+        let size: usize = size.parse().ok()?;
+        let mut buf = vec![0u8; size + 1];
+        out.read_exact(&mut buf).ok()?;
+        buf.pop();
+        (kind == "blob").then(|| String::from_utf8_lossy(&buf).into_owned())
     }
 
     /// Hidden folders and the configured private prefixes are never served.
@@ -43,7 +126,7 @@ impl Vault {
             return false;
         }
         let with = format!("{rel}/");
-        !self.private.iter().any(|p| with.starts_with(p.as_str()))
+        !self.private.iter().any(|p| with.starts_with(p.as_str())) || self.public.iter().any(|p| with.starts_with(p.as_str()))
     }
 
     pub fn path(&self, rel: &str) -> Option<PathBuf> {
@@ -56,16 +139,27 @@ impl Vault {
         if let Some(hit) = self.cache.borrow().get(rel) {
             return hit.clone();
         }
-        let text = self
-            .path(rel)
-            .filter(|p| p.is_file())
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|b| Rc::new(String::from_utf8_lossy(&b).into_owned()));
+        let text = match &self.git {
+            Some(g) => (self.allowed(rel) && !rel.contains("..")).then(|| Vault::read_at(g, rel)).flatten().map(Rc::new),
+            None => self
+                .path(rel)
+                .filter(|p| p.is_file())
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|b| Rc::new(String::from_utf8_lossy(&b).into_owned())),
+        };
         self.cache.borrow_mut().insert(rel.to_string(), text.clone());
         text
     }
 
     pub fn glob(&self, pattern: &str) -> Vec<String> {
+        if let Some(g) = &self.git {
+            let Ok(p) = glob::Pattern::new(pattern) else { return vec![] };
+            let opts = glob::MatchOptions { require_literal_separator: true, ..Default::default() };
+            return g.files.iter()
+                .filter(|rel| rel.ends_with(".md") && !rel.split('/').any(|c| c.starts_with('.')) && self.allowed(rel) && p.matches_with(rel, opts))
+                .cloned()
+                .collect();
+        }
         let full = format!("{}/{}", glob::Pattern::escape(&self.root.to_string_lossy()), pattern);
         let mut out: Vec<String> = glob::glob(&full)
             .map(|paths| {
@@ -304,6 +398,10 @@ pub fn metric(ctx: &Ctx, spec: Option<&Value>) -> Value {
         "table" => m_table(ctx, spec),
         "latest" => m_latest(ctx, spec),
         "countdown" => m_countdown(ctx, spec),
+        "activity" => m_activity(ctx, spec),
+        "marks" => m_marks(ctx, spec),
+        "logged" => m_logged(ctx, spec),
+        "composite" => m_composite(ctx, spec),
         _ => return json!({ "error": format!("unknown metric kind: {kind}") }),
     };
     match out {
@@ -346,13 +444,17 @@ fn m_counter(ctx: &Ctx, spec: &Value) -> MetricOut {
         return Ok(None);
     }
     let order: Vec<&str> = list(spec, "order").into_iter().filter_map(|v| v.as_str()).collect();
+    let pick = s(spec, "pick").unwrap_or("last");
+    if order.is_empty() && (pick == "count" || pick == "mean") {
+        return Ok(Some(counter_summary(ctx, spec, &hits, pick)?));
+    }
     let m = if !order.is_empty() {
         // Week numbers wrap at new year (W53 → W01): rank them by how many weeks ago they were.
         let cur = ctx.today.iso_week().week() as i64;
         let key = |k: &str, v: f64| if k == "week" { -((cur - v as i64).rem_euclid(53) as f64) } else { v };
         max_by(&hits, |h| order.iter().map(|k| key(k, h.num(k).unwrap_or(0.0))).collect())
     } else {
-        match s(spec, "pick").unwrap_or("last") {
+        match pick {
             "max" => max_by(&hits, |h| vec![h.num("value").unwrap_or(0.0)]),
             "first" => &hits[0],
             _ => hits.last().unwrap(),
@@ -386,6 +488,29 @@ fn m_counter(ctx: &Ctx, spec: &Value) -> MetricOut {
         out["context"] = json!(format!("week {}", m.num("week").unwrap_or(0.0) as i64));
     }
     Ok(Some(out))
+}
+
+/// `pick = "count"` (how many matches: topics started, sessions held) or `pick = "mean"`
+/// (average of the `value` groups: review stage of all topics, say).
+fn counter_summary(ctx: &Ctx, spec: &Value, hits: &[Hit], pick: &str) -> Result<Value, String> {
+    let vals: Vec<f64> = hits.iter().filter_map(|h| h.num("value")).collect();
+    let value = if pick == "count" {
+        Some(hits.len() as f64)
+    } else {
+        (!vals.is_empty()).then(|| (vals.iter().sum::<f64>() / vals.len() as f64 * 100.0).round() / 100.0)
+    };
+    let target = target_from(ctx, spec)?.or(n(spec, "target")).filter(|t| *t != 0.0);
+    let unit = s(spec, "unit").unwrap_or("");
+    let mut text = fmt(value.map(|v| (v * 10.0).round() / 10.0));
+    if let Some(t) = target {
+        text += &format!("/{}", fmt(Some(t)));
+    }
+    if !unit.is_empty() {
+        text += &format!(" {unit}");
+    }
+    let context = if pick == "mean" { format!("average of {}", vals.len()) } else { String::new() };
+    Ok(json!({ "value": value, "target": target, "pct": pct(value, target, None), "text": text.trim(),
+               "label": s(spec, "label").unwrap_or(""), "context": context }))
 }
 
 /// `target_pattern`: the target is read from the same note (first `value` group), so a
@@ -429,6 +554,10 @@ fn m_range(ctx: &Ctx, spec: &Value) -> MetricOut {
     let unit = s(spec, "unit").unwrap_or("");
     let when = ctx.locale.first(m.get("date").unwrap_or(""), ctx.today);
     let left = value.zip(target).map(|(v, t)| (v - t).abs());
+    let series: Vec<Value> = hits.iter()
+        .filter_map(|h| Some((ctx.locale.first(h.get("date")?, ctx.today)?, h.num("value")?)))
+        .map(|(d, v)| json!({ "x": d.format("%Y-%m-%d").to_string(), "y": v }))
+        .collect();
     let text = format!("{} {unit} → {} {unit}", fmt(value), fmt(target)).replace("  ", " ");
     let mut context = left.map(|l| format!("{} {unit} to go", fmt(Some(l)))).unwrap_or_default();
     if let Some(w) = when {
@@ -437,6 +566,7 @@ fn m_range(ctx: &Ctx, spec: &Value) -> MetricOut {
     Ok(Some(json!({
         "value": value, "target": target, "start": start, "pct": pct(value, target, start),
         "text": text.trim(), "label": s(spec, "label").unwrap_or(""), "context": context,
+        "series": if series.is_empty() { Value::Null } else { json!(series) },
     })))
 }
 
@@ -445,13 +575,14 @@ fn m_table(ctx: &Ctx, spec: &Value) -> MetricOut {
     let tabs = md::tables(&body);
     let Some(table) = tabs.get(u(spec, "table", 0)) else { return Ok(None) };
     let (col, dcol) = (u(spec, "value_col", 2), u(spec, "date_col", 0));
-    let rx = s(spec, "pattern").map(|p| ctx.re(p)).transpose()?;
+    // without a pattern: the first number in the cell
+    let rx = ctx.re(s(spec, "pattern").unwrap_or(r"(?P<value>-?\d+(?:[.,]\d+)?)"))?;
     let mut series = vec![];
     for row in table.iter().skip(1) {
         if row.len() <= col {
             continue;
         }
-        let v = rx.as_ref().and_then(|rx| search(rx, &row[col])).and_then(|h| h.num("value"));
+        let v = search(&rx, &row[col]).and_then(|h| h.num("value"));
         let Some(v) = v else { continue };
         let d = row.get(dcol).and_then(|c| ctx.locale.first(&md::plain(c), ctx.today));
         series.push(json!({
@@ -460,18 +591,36 @@ fn m_table(ctx: &Ctx, spec: &Value) -> MetricOut {
             "label": row.get(1).map(|c| md::plain(c)).unwrap_or_default(),
         }));
     }
-    let Some(last) = series.last().and_then(|p| p["y"].as_f64()) else { return Ok(None) };
+    let Some(mut last) = series.last().and_then(|p| p["y"].as_f64()) else { return Ok(None) };
     let target = n(spec, "target");
     let unit = s(spec, "unit").unwrap_or("");
     let keep = u(spec, "keep", 30);
-    let mut text = format!("{}{unit}", fmt(Some(last)));
+    // `aggregate = "mean"`: the average of the last `last` rows (one bad day doesn't decide),
+    // and whether it is rising compared with the rows before them.
+    let mut trend = String::new();
+    let mut shown = last;
+    if s(spec, "aggregate") == Some("mean") {
+        let ys: Vec<f64> = series.iter().filter_map(|p| p["y"].as_f64()).collect();
+        let k = u(spec, "last", 5).max(1);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let cut = ys.len().saturating_sub(k);
+        last = (mean(&ys[cut..]) * 10.0).round() / 10.0;
+        shown = last.round();
+        let prev = &ys[cut.saturating_sub(k)..cut];
+        if !prev.is_empty() {
+            let p = mean(prev);
+            let arrow = if last > p + 2.0 { "↑" } else if last < p - 2.0 { "↓" } else { "→" };
+            trend = format!("{arrow} {}{unit} vs {}{unit} before", fmt(Some(last.round())), fmt(Some(p.round())));
+        }
+    }
+    let mut text = format!("{}{unit}", fmt(Some(shown)));
     if let Some(t) = target.filter(|t| *t != 0.0) {
         text += &format!(" (target {}{unit})", fmt(Some(t)));
     }
     let from = series.len().saturating_sub(keep);
     Ok(Some(json!({
         "value": last, "target": target, "pct": pct(Some(last), target, None), "text": text,
-        "series": series[from..], "label": s(spec, "label").unwrap_or(""),
+        "series": series[from..], "label": s(spec, "label").unwrap_or(""), "context": trend,
     })))
 }
 
@@ -493,6 +642,172 @@ fn m_latest(ctx: &Ctx, spec: &Value) -> MetricOut {
         }
     }
     Ok(None)
+}
+
+fn iso(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
+/// On how many of the last `days` days something happened: a log entry matching `pattern`,
+/// or (with `file`) a dated table row. It measures the habit, not a streak: a missed day
+/// lowers it a little, it never resets to zero.
+fn m_activity(ctx: &Ctx, spec: &Value) -> MetricOut {
+    let days = u(spec, "days", 14).max(1) as i64;
+    let from = ctx.today - Duration::days(days - 1);
+    let rx = s(spec, "pattern").map(|p| ctx.re(p)).transpose()?;
+    let mut seen: BTreeSet<NaiveDate> = BTreeSet::new();
+    if s(spec, "file").is_some() {
+        let Some(body) = ctx.body(spec) else { return Ok(None) };
+        let tabs = md::tables(&body);
+        let Some(table) = tabs.get(u(spec, "table", 0)) else { return Ok(None) };
+        let dcol = u(spec, "date_col", 0);
+        for row in table.iter().skip(1) {
+            if rx.as_ref().is_some_and(|r| !r.is_match(&row.join(" | ")).unwrap_or(false)) {
+                continue;
+            }
+            if let Some(d) = row.get(dcol).and_then(|c| ctx.locale.first(&md::plain(c), ctx.today)) {
+                seen.insert(d);
+            }
+        }
+    } else {
+        let rx = rx.ok_or("missing pattern (or file)")?;
+        seen.extend(ctx.entries.iter().filter(|e| rx.is_match(&e.text).unwrap_or(false)).map(|e| e.date));
+    }
+    let active: Vec<NaiveDate> = seen.iter().copied().filter(|d| *d >= from && *d <= ctx.today).collect();
+    // A habit started a few days ago is measured over those days, not over the whole window.
+    let since = seen.iter().next().copied().filter(|f| *f > from);
+    let span = since.map_or(days, |f| (ctx.today - f).num_days() + 1);
+    let target = n(spec, "target").filter(|t| *t > 0.0).unwrap_or(days as f64).min(span as f64);
+    let count = active.len() as f64;
+    let context = match seen.iter().rev().find(|d| **d <= ctx.today) {
+        Some(d) if *d == ctx.today => "today too".to_string(),
+        Some(d) => format!("last {}", iso(*d)),
+        None => "none yet".into(),
+    } + &since.map(|f| format!(" · started {}", iso(f))).unwrap_or_default();
+    let aim = if target < span as f64 { format!(" (aim {})", fmt(Some(target))) } else { String::new() };
+    Ok(Some(json!({
+        "value": count, "target": target, "pct": (count / target).min(1.0),
+        "text": format!("{}/{span} days{aim}", fmt(Some(count))), "label": s(spec, "label").unwrap_or(""),
+        "context": context, "series": active.iter().map(|d| json!({ "x": iso(*d), "y": 1 })).collect::<Vec<_>>(),
+    })))
+}
+
+/// How well it went: ✓ against ✗ (or any `good` / `bad` patterns) in the lines matching
+/// `pattern` (all lines without one).
+fn m_marks(ctx: &Ctx, spec: &Value) -> MetricOut {
+    let Some(body) = ctx.body(spec) else { return Ok(None) };
+    let filt = s(spec, "pattern").map(|p| ctx.re(p)).transpose()?;
+    let good = ctx.re(s(spec, "good").unwrap_or("✓|✅"))?;
+    let bad = ctx.re(s(spec, "bad").unwrap_or("✗|❌"))?;
+    let (mut g, mut b, mut lines) = (0usize, 0usize, 0usize);
+    for line in body.lines() {
+        if filt.as_ref().is_some_and(|f| !f.is_match(line).unwrap_or(false)) {
+            continue;
+        }
+        lines += 1;
+        g += good.find_iter(line).count();
+        b += bad.find_iter(line).count();
+    }
+    if g + b == 0 {
+        return Ok(None);
+    }
+    let ratio = g as f64 / (g + b) as f64;
+    Ok(Some(json!({
+        "value": (ratio * 100.0).round(), "target": 100, "pct": ratio,
+        "text": format!("{g} right / {b} wrong"), "label": s(spec, "label").unwrap_or(""),
+        "context": format!("{}% right over {lines} lines", (ratio * 100.0).round()),
+    })))
+}
+
+/// A number written in the daily log over time ("Kindle ✓ The Stranger p. 18 → 21"): the
+/// latest value, a dated series, and with a `name` group one series per name plus the
+/// total gained per day (`from` group: the value before, for "18 → 21").
+fn m_logged(ctx: &Ctx, spec: &Value) -> MetricOut {
+    let rx = ctx.re(s(spec, "pattern").ok_or("missing pattern")?)?;
+    let mut per: BTreeMap<String, BTreeMap<NaiveDate, (f64, Option<f64>)>> = BTreeMap::new();
+    for e in &ctx.entries {
+        let Some(h) = search(&rx, &md::plain(&e.text)) else { continue };
+        let Some(v) = h.num("value") else { continue };
+        let name = h.get("name").map(|x| x.trim().to_string()).unwrap_or_default();
+        if rx.capture_names().any(|c| c == Some("name")) && name.is_empty() {
+            continue; // "minimum (p. 16)" without the book: can't tell which series it belongs to
+        }
+        let slot = per.entry(name).or_default().entry(e.date).or_insert((v, h.num("from")));
+        if v > slot.0 {
+            slot.0 = v;
+        }
+        if let Some(f) = h.num("from") {
+            slot.1 = Some(slot.1.map_or(f, |x: f64| x.min(f)));
+        }
+    }
+    let Some((name, last)) = per.iter()
+        .filter_map(|(k, m)| m.iter().next_back().map(|(d, v)| (k.clone(), (*d, v.0))))
+        .max_by_key(|(_, (d, _))| *d) else { return Ok(None) };
+    let mut series = vec![];
+    let mut gained: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+    for (k, m) in &per {
+        let mut prev: Option<f64> = None;
+        for (d, (v, from)) in m {
+            series.push(json!({ "x": iso(*d), "y": v, "label": k }));
+            if let Some(base) = prev.or(*from) {
+                *gained.entry(*d).or_default() += (v - base).max(0.0);
+            }
+            prev = Some(*v);
+        }
+    }
+    series.sort_by(|a, b| a["x"].as_str().cmp(&b["x"].as_str()));
+    let window = u(spec, "days", 14) as i64;
+    let recent: f64 = gained.range(ctx.today - Duration::days(window - 1)..).map(|(_, g)| g).sum();
+    let unit = s(spec, "unit").unwrap_or("");
+    let text = format!("{name} {unit} {}", fmt(Some(last.1))).replace("  ", " ");
+    Ok(Some(json!({
+        "value": last.1, "pct": null, "text": text.trim(), "label": s(spec, "label").unwrap_or(""),
+        "context": format!("+{} in {window} days · {}", fmt(Some(recent)), iso(last.0)),
+        "series": series,
+        "totals": gained.iter().map(|(d, g)| json!({ "x": iso(*d), "y": g })).collect::<Vec<_>>(),
+        "names": per.keys().filter(|k| !k.is_empty()).collect::<Vec<_>>(),
+    })))
+}
+
+/// Several measures of one goal weighted together: what is required and done (chapters,
+/// topics), how well (scores), and how (practice days). A part with no data is left out
+/// of the average instead of counting as 0.
+fn m_composite(ctx: &Ctx, spec: &Value) -> MetricOut {
+    let mut parts = vec![];
+    let (mut sum, mut wsum) = (0.0, 0.0);
+    for p in list(spec, "part") {
+        let m = metric(ctx, Some(p));
+        let w = n(p, "weight").filter(|w| *w >= 0.0).unwrap_or(1.0);
+        let name = s(p, "name").or(m["label"].as_str()).unwrap_or("").to_string();
+        if let Some(v) = m["pct"].as_f64() {
+            sum += w * v;
+            wsum += w;
+        }
+        parts.push(json!({
+            "name": name, "weight": w, "pct": m["pct"], "text": m["text"], "context": m["context"],
+            "series": m["series"], "totals": m["totals"], "target": m["target"], "error": m["error"],
+        }));
+    }
+    if parts.is_empty() {
+        return Err("no [[...part]] given".into());
+    }
+    // Measured parts must carry at least `min_coverage` (default half) of the weight, or
+    // one lucky part would speak for the whole goal.
+    let all: f64 = list(spec, "part").iter().map(|p| n(p, "weight").filter(|w| *w >= 0.0).unwrap_or(1.0)).sum();
+    let enough = all > 0.0 && wsum / all >= n(spec, "min_coverage").unwrap_or(0.5) - 1e-9;
+    let total = (wsum > 0.0 && enough).then(|| sum / wsum);
+    let short = |p: &Value| match p["text"].as_str() {
+        Some(t) => format!("{} {t}", p["name"].as_str().unwrap_or("")).trim().to_string(),
+        None => format!("{} no data", p["name"].as_str().unwrap_or("")).trim().to_string(),
+    };
+    let head = parts.iter().find(|p| p["text"].is_string()).and_then(|p| p["text"].as_str()).unwrap_or("").to_string();
+    Ok(Some(json!({
+        "value": total.map(|t| (t * 1000.0).round() / 10.0), "target": 100, "pct": total,
+        "text": if head.is_empty() { total.map(|t| format!("{}%", (t * 100.0).round())).unwrap_or_default() } else { head },
+        "label": s(spec, "label").unwrap_or(""),
+        "context": parts.iter().skip(1).map(short).collect::<Vec<_>>().join(" · "),
+        "parts": parts,
+    })))
 }
 
 /// Days until a date given in the config, or found in a note (`file` +
@@ -800,6 +1115,11 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         if let Some(e) = m.get("error").and_then(Value::as_str) {
             problems.push(format!("node {title:?}: {e}"));
         }
+        for p in m.get("parts").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(e) = p["error"].as_str() {
+                problems.push(format!("node {title:?} part {:?}: {e}", p["name"].as_str().unwrap_or("")));
+            }
+        }
         tree.nodes[&id]["metric"] = m;
         by_cfg.insert(s(spec, "id").unwrap_or(title).to_string(), id.clone());
         root.get_or_insert(id.clone());
@@ -828,18 +1148,43 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
 }
 
 // ------------------------------------------------------------------ today / road
-pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
-    let tcfg = &ctx.cfg["today"];
-    let iso = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
-    let todays: Vec<&Entry> = ctx.entries.iter().filter(|e| e.date == ctx.today).collect();
+/// Plan, log and daily checks of one day (the home view can step through days).
+fn day_view(ctx: &Ctx, day: NaiveDate) -> Value {
+    let entries: Vec<&Entry> = ctx.entries.iter().filter(|e| e.date == day).collect();
     let mut checks = vec![];
-    for c in list(tcfg, "checks") {
+    for c in list(&ctx.cfg["today"], "checks") {
         let hit = s(c, "pattern")
             .and_then(|p| ctx.re(p).ok())
-            .and_then(|rx| todays.iter().rev().find(|e| rx.is_match(&e.text).unwrap_or(false)).copied());
+            .and_then(|rx| entries.iter().rev().find(|e| rx.is_match(&e.text).unwrap_or(false)).copied());
         checks.push(json!({ "name": s(c, "name").unwrap_or("?"), "done": hit.is_some(),
                             "time": hit.map(|e| e.time.clone()), "text": hit.map(|e| e.text.clone()) }));
     }
+    json!({
+        "date": iso(day), "label": ctx.locale.label(day),
+        "plan": ctx.plan.iter().filter(|p| p.date == day)
+            .map(|p| json!({ "text": p.text, "raw": p.raw, "done": p.done, "dropped": p.dropped, "source": p.source }))
+            .collect::<Vec<_>>(),
+        "log": entries.iter().map(|e| json!({ "time": e.time, "text": e.text, "source": e.source })).collect::<Vec<_>>(),
+        "checks": checks,
+    })
+}
+
+/// Every day with something on it, from the start of the log window to `days_ahead`
+/// (default 21) days ahead, today always included.
+pub fn build_days(ctx: &Ctx) -> Vec<Value> {
+    let back = u(&ctx.cfg["daily"], "lookback_days", 21) as i64;
+    let ahead = u(&ctx.cfg["today"], "days_ahead", 21) as i64;
+    let (lo, hi) = (ctx.today - Duration::days(back), ctx.today + Duration::days(ahead));
+    let mut set: BTreeSet<NaiveDate> = BTreeSet::from([ctx.today]);
+    set.extend(ctx.entries.iter().map(|e| e.date));
+    set.extend(ctx.plan.iter().map(|p| p.date));
+    set.into_iter().filter(|d| *d >= lo && *d <= hi).map(|d| day_view(ctx, d)).collect()
+}
+
+pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
+    let tcfg = &ctx.cfg["today"];
+    let day = day_view(ctx, ctx.today);
+    let (todays_plan, todays_log, checks) = (day["plan"].clone(), day["log"].clone(), day["checks"].clone());
     let mut counters = vec![];
     for nid in list(tcfg, "counters").into_iter().filter_map(Value::as_str) {
         if let Some((id, n)) = nodes.iter().find(|(id, _)| id.ends_with(nid)) {
@@ -850,10 +1195,7 @@ pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
     let open = |p: &&PlanItem| !p.done && !p.dropped;
     json!({
         "date": iso(ctx.today), "label": ctx.locale.label(ctx.today),
-        "plan": ctx.plan.iter().filter(|p| p.date == ctx.today)
-            .map(|p| json!({ "text": p.text, "raw": p.raw, "done": p.done, "dropped": p.dropped, "source": p.source }))
-            .collect::<Vec<_>>(),
-        "log": todays.iter().map(|e| json!({ "time": e.time, "text": e.text, "source": e.source })).collect::<Vec<_>>(),
+        "plan": todays_plan, "log": todays_log,
         "checks": checks, "counters": counters,
         "yesterday_open": ctx.plan.iter().filter(|p| p.date == yesterday).filter(open).count(),
         "upcoming": ctx.plan.iter()
@@ -919,14 +1261,25 @@ pub fn build_road(ctx: &Ctx) -> Vec<Value> {
 }
 
 // ------------------------------------------------------------------ entry
+pub fn private(cfg: &Value) -> Vec<String> {
+    list(cfg, "private").into_iter().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
 pub fn build(cfg: &Value, now: NaiveDateTime) -> Value {
+    build_in(cfg, now, Vault::new(Path::new(s(cfg, "vault").unwrap_or(".")), &private(cfg)))
+}
+
+/// The logical day `now` belongs to under this config.
+pub fn today_of(cfg: &Value, now: NaiveDateTime) -> NaiveDate {
+    logical_today(now, n(&cfg["locale"], "day_starts_at").unwrap_or(5.0) as i64)
+}
+
+pub fn build_in(cfg: &Value, now: NaiveDateTime, vault: Vault) -> Value {
     let loc = &cfg["locale"];
     let strings = |k: &str| -> Option<Vec<String>> {
         loc.get(k)?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
     };
     let locale = Locale::new(strings("months"), strings("weekdays"));
-    let private: Vec<String> = list(cfg, "private").into_iter().filter_map(|v| v.as_str().map(String::from)).collect();
-    let vault = Vault::new(Path::new(s(cfg, "vault").unwrap_or(".")), &private);
     let today = logical_today(now, n(loc, "day_starts_at").unwrap_or(5.0) as i64);
     let vault_name = vault.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![], regexes: RefCell::new(HashMap::new()) };
@@ -937,6 +1290,7 @@ pub fn build(cfg: &Value, now: NaiveDateTime) -> Value {
         "title": s(cfg, "title").unwrap_or("Atlas"),
         "generated": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "today": build_today(&ctx, &nodes),
+        "days": build_days(&ctx),
         "road": build_road(&ctx),
         "nodes": nodes, "root": root,
         "vault_name": s(cfg, "obsidian_vault").map(String::from).unwrap_or(vault_name),

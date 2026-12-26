@@ -206,3 +206,18 @@ table.list tr.nextup td { background: color-mix(in srgb, var(--accent) 10%, tran
 .setup button { font: inherit; color: var(--bg); background: var(--accent); border: 0; border-radius: 0; padding: 5px 12px; cursor: pointer; }
 .setup #err { white-space: pre-wrap; border: 1px solid currentColor; padding: 8px; margin: 10px 0; }
 body.busy { cursor: progress; }
+
+/* day navigation, composite parts, charts */
+.daynav { display: inline-flex; align-items: center; gap: 6px; }
+.daynav .btn { padding: 0 6px; }
+.daynav .btn[disabled] { opacity: .35; cursor: default; }
+.btns.inline { display: inline-flex; gap: 4px; margin-left: 8px; }
+.btns.inline .btn { padding: 0 5px; font-size: 11px; }
+ul.parts li { display: flex; gap: 8px; align-items: baseline; }
+ul.parts li .k { flex: 1; }
+.chart { margin: 6px 0 10px; }
+.chart { max-width: 720px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.hint { font-size: 11px; margin-bottom: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
+.legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; }
