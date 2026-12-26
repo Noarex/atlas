@@ -150,7 +150,7 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
                 let total = items.iter().filter(|i| !i.dropped).count();
                 let g = if flat { parent.to_string() } else { tree.add(Some(parent), obj(json!({
                     "title": PAREN.replace(&heading, "").to_string(), "note": file, "anchor": heading,
-                    "metric": { "value": done, "target": total, "pct": (total > 0).then(|| done as f64 / total as f64),
+                    "metric": { "value": done, "target": total, "pct": (total > 0).then_some(done as f64 / total as f64),
                                 "text": format!("{done}/{total}") },
                 }))) };
                 for item in items {
