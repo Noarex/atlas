@@ -5,6 +5,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write       # for the build attestations
+  attestations: write
 
 jobs:
   create:
@@ -19,10 +21,11 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           ver="${tag#v}"
-          awk -v v="$ver" '$0 ~ "^## "v" " {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          awk -v v="$ver" '/^## / {on = ($2 == v); next} on' CHANGELOG.md | sed '/./,$!d' > notes.md
+          grep -q . notes.md || { echo "::error::CHANGELOG.md has no patch notes for $ver"; exit 1; }
           cat >> notes.md <<'TXT'
 
-          **Install:** `.deb` / `.rpm` / `.AppImage` for Linux, `.dmg` for macOS (Apple Silicon: `aarch64`, Intel: `x64`), `.msi` or `-setup.exe` for Windows. The builds are not signed; see the README for the one-time "open anyway" step.
+          **Install:** `.deb` / `.rpm` / `.AppImage` for Linux, `.dmg` for macOS (Apple Silicon: `aarch64`, Intel: `x64`), `.msi` or `-setup.exe` for Windows. The Linux files are signed, and `gh attestation verify <file> --repo Noarex/atlas` checks any of them. The Windows and macOS files are not signed yet; see the README for the one-time "open anyway" step.
           TXT
           id=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" -f tag_name="$tag" -f name="Atlas $tag" -F draft=true -F body=@notes.md --jq .id)
           test -n "$id"
@@ -47,11 +50,63 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: npm ci && npm --prefix web ci
+      - if: startsWith(matrix.os, 'ubuntu')
+        env:
+          KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: |
+          printf '%s\n' "$KEY" | gpg --batch --import
+          {
+            echo "SIGN=1"
+            echo "SIGN_KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')"
+            echo "APPIMAGETOOL_FORCE_SIGN=1"
+          } >> "$GITHUB_ENV"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_RPM_KEY: ${{ startsWith(matrix.os, 'ubuntu') && secrets.RELEASE_GPG_KEY || '' }}
         with:
           releaseId: ${{ needs.create.outputs.id }}
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+      - if: startsWith(matrix.os, 'windows') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+
+  # Runs once the SignPath Foundation has accepted the project and its ids are set in the repository.
+  sign-windows:
+    needs: [create, build]
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - id: a
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "windows-unsigned") | .id')" >> "$GITHUB_OUTPUT"
+      - uses: SignPath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: atlas
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.a.outputs.id }}
+          wait-for-completion-timeout-in-seconds: 18000   # someone has to approve each release
+          output-artifact-directory: signed
+      - uses: actions/attest@v4
+        with:
+          subject-path: signed/**/*.*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: find signed -type f \( -name '*.exe' -o -name '*.msi' \) -exec gh release upload "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --clobber {} +
 
   # On its own: GitHub's macOS runners can stay queued until the job is cancelled. The release doesn't wait for them, the .dmg files join it later.
   macos:
@@ -77,11 +132,25 @@ jobs:
         with:
           releaseId: ${{ needs.create.outputs.id }}
           args: --target ${{ matrix.target }}
+      - uses: actions/attest@v4
+        with:
+          subject-path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
 
   publish:
-    needs: [create, build]
+    needs: [create, build, sign-windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: |
+          mkdir files && cd files
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" -p '*.deb' -p '*.rpm' -p '*.AppImage' -p '*.exe' -p '*.msi'
+          sha256sum -- * > SHA256SUMS
+          printf '%s\n' "$KEY" | gpg --batch --import
+          gpg --batch --armor --detach-sign SHA256SUMS
+          gh release upload "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --clobber SHA256SUMS SHA256SUMS.asc
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false

@@ -2,7 +2,7 @@
 Type=Application
 Name=Atlas
 GenericName=Notes progress map
-Comment=A read-only progress map for your markdown notes
+Comment=A live progress map for your markdown notes
 Exec=atlas-app
 Icon=atlas
 Terminal=false

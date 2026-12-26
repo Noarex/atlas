@@ -1,4 +1,4 @@
-//! Small markdown helpers. Atlas never writes to the notes folder: every
+//! Small markdown helpers. Nothing here writes to the notes folder: every
 //! function here takes text and returns plain data, so each one can be
 //! tested on a string.
 
@@ -153,13 +153,18 @@ pub fn sections(text: &str) -> Vec<Section> {
 /// Text under the heading `title` (case-insensitive): the heading with exactly that
 /// text, else the first one that starts with it. No title returns the whole text.
 pub fn section(text: &str, title: Option<&str>) -> Option<String> {
+    section_at(text, title).map(|(body, _)| body)
+}
+
+/// The same, with the line of the text it starts on (from 0).
+pub fn section_at(text: &str, title: Option<&str>) -> Option<(String, usize)> {
     let Some(title) = title.filter(|t| !t.is_empty()) else {
-        return Some(text.to_string());
+        return Some((text.to_string(), 0));
     };
     let want = title.to_lowercase();
     let all: Vec<(String, Section)> = sections(text).into_iter().map(|s| (plain(&s.title).to_lowercase(), s)).collect();
     let (_, s) = all.iter().find(|(t, _)| *t == want).or_else(|| all.iter().find(|(t, _)| t.starts_with(&want)))?;
-    Some(text.lines().skip(s.start).take(s.end - s.start).collect::<Vec<_>>().join("\n"))
+    Some((text.lines().skip(s.start).take(s.end - s.start).collect::<Vec<_>>().join("\n"), s.start))
 }
 
 pub type Table = Vec<Vec<String>>;
@@ -167,18 +172,23 @@ pub type Table = Vec<Vec<String>>;
 /// Every pipe table as rows (header row first, separator removed), also inside quotes
 /// and without the outer pipes. Cells keep their inline markdown.
 pub fn tables(text: &str) -> Vec<Table> {
+    tables_at(text).into_iter().map(|t| t.into_iter().map(|(_, row)| row).collect()).collect()
+}
+
+/// The same, each row with its line in the text (from 0).
+pub fn tables_at(text: &str) -> Vec<Vec<(usize, Vec<String>)>> {
     let lines = visible(text);
     let rows: Vec<&str> = lines.iter().map(|l| unquote(l).1.trim()).collect();
     let is_sep = |s: &str| s.contains('|') && TABLE_SEP.is_match(s);
     let mut out = vec![];
-    let mut current: Table = vec![];
+    let mut current = vec![];
     let mut ruled = false; // the separator row was seen: from here any line with a pipe is a row
     for (i, s) in rows.iter().copied().chain(std::iter::once("")).enumerate() {
         let next_is_sep = || rows.get(i + 1).is_some_and(|n| is_sep(n));
         if is_sep(s) && !current.is_empty() {
             ruled = true;
         } else if s.starts_with('|') || s.contains('|') && (ruled || next_is_sep()) {
-            current.push(split_row(s).into_iter().map(|c| c.trim().to_string()).collect());
+            current.push((i, split_row(s).into_iter().map(|c| c.trim().to_string()).collect()));
         } else if !current.is_empty() {
             out.push(std::mem::take(&mut current));
             ruled = false;

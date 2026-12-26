@@ -2,7 +2,7 @@
 //! the background whenever a note changes (file watcher), so requests are
 //! instant; `/api/data?tag=…&wait=25` long-polls until something changes.
 
-use crate::{config, model, snapshot, spec::s};
+use crate::{config, model, settings, snapshot, spec::s};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -20,7 +20,10 @@ pub struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     names: Mutex<(Option<Instant>, HashMap<String, String>)>,
-    allowed_hosts: Vec<String>,
+    port: u16,
+    /// Address → its open socket. Follows `hosts` in the config, without a restart.
+    listening: Mutex<HashMap<String, Arc<tiny_http::Server>>>,
+    retrying: AtomicBool,
     /// Why the last config edit was not applied (the previous config stays in use).
     cfg_error: Mutex<Option<String>>,
     history_saved: Mutex<Option<Instant>>,
@@ -140,6 +143,59 @@ impl Shared {
         due
     }
 
+    /// The `Host` names of this server; any other name is a page trying to reach it from outside.
+    fn answers_to(&self, host: &str) -> bool {
+        let Some(name) = host.strip_suffix(&format!(":{}", self.port)) else { return false };
+        name == "localhost" || settings::hosts(&self.cfg.read().unwrap()).iter().any(|h| h.eq_ignore_ascii_case(name))
+    }
+
+    /// Open the addresses the config lists and close the ones it no longer lists. Returns those
+    /// that are not up yet (a VPN at boot, say): they are tried again every 30 s.
+    fn listen(self: &Arc<Self>) -> Vec<String> {
+        let want = settings::hosts(&self.cfg.read().unwrap());
+        let mut on = self.listening.lock().unwrap();
+        on.retain(|host, server| {
+            let keep = want.contains(host);
+            if !keep {
+                server.unblock(); // ends its thread, which lets go of the socket
+                eprintln!("atlas: no longer listening on {host}");
+            }
+            keep
+        });
+        let mut missing = vec![];
+        for host in want {
+            if on.contains_key(&host) {
+                continue;
+            }
+            match tiny_http::Server::http(format!("{host}:{}", self.port)) {
+                Ok(server) => {
+                    let server = Arc::new(server);
+                    on.insert(host, server.clone());
+                    let sh = self.clone();
+                    std::thread::spawn(move || {
+                        for req in server.incoming_requests() {
+                            let sh = sh.clone();
+                            std::thread::spawn(move || handle(&sh, req));
+                        }
+                    });
+                }
+                Err(e) => {
+                    eprintln!("atlas: cannot listen on {host}:{} yet ({e})", self.port);
+                    missing.push(host);
+                }
+            }
+        }
+        if !missing.is_empty() && !self.retrying.swap(true, Ordering::SeqCst) {
+            let sh = self.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(30));
+                sh.retrying.store(false, Ordering::SeqCst);
+                sh.listen();
+            });
+        }
+        missing
+    }
+
     fn vault(&self) -> model::Vault {
         let cfg = self.cfg.read().unwrap();
         model::vault_of(&cfg)
@@ -239,6 +295,7 @@ fn watch(shared: Arc<Shared>) {
                 Ok(cfg) => {
                     *shared.cfg.write().unwrap() = cfg;
                     *shared.cfg_error.lock().unwrap() = None;
+                    shared.listen();
                     (vault, theme) = watched(&shared, &mut watcher);
                     eprintln!("atlas: config reloaded");
                 }
@@ -259,23 +316,18 @@ fn watch(shared: Arc<Shared>) {
 }
 
 // ------------------------------------------------------------------ access
-/// What other devices can reach without a key. A VPN such as Tailscale (100.64.0.0/10,
-/// fd7a:115c:a1e0::/48) already decides who gets in; a home or public network does not.
+/// What other devices can reach without a password.
 pub fn exposure(cfg: &Value) -> Vec<String> {
-    let key = s(&cfg["server"], "key").is_some_and(|k| !k.is_empty());
+    let key = settings::has_key(cfg);
     crate::spec::list(&cfg["server"], "hosts").into_iter().filter_map(Value::as_str).filter_map(|h| {
-        let open = || format!("[server] everyone on the network of {h} can read these notes; set key = \"…\" to ask for a password");
+        let open = || format!("[server] everyone on the network of {h} can read these notes; set a password (settings, or key = \"…\")");
         let Ok(ip) = h.trim_matches(['[', ']']).parse::<std::net::IpAddr>() else {
             return (!key && h != "localhost").then(open);
         };
         if ip.is_unspecified() {
             return Some(format!("[server] hosts: {h:?} listens everywhere but answers to no name; list the exact addresses instead"));
         }
-        let vpn = match ip {
-            std::net::IpAddr::V4(v) => v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64,
-            std::net::IpAddr::V6(v) => v.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-        };
-        (!key && !ip.is_loopback() && !vpn).then(open)
+        (!key && !ip.is_loopback() && !settings::is_vpn(&ip)).then(open)
     }).collect()
 }
 
@@ -284,12 +336,15 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// Hex form of the key: safe in a cookie whatever characters it has.
-fn cookie_of(key: &str) -> String {
-    key.bytes().map(|b| format!("{b:02x}")).collect()
+/// What a signed-in device keeps: a digest, so the cookie never holds the password itself.
+/// A new password signs every device out.
+fn cookie_of(cfg_path: &Path, key: &str) -> String {
+    use sha2::Digest;
+    let d = sha2::Sha256::digest(format!("atlas:{}:{key}", config::config_id(cfg_path)));
+    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-enum Access { Yes, SetCookie(String), No }
+enum Access { Yes, SetCookie(String), Ask, Wrong }
 
 /// Sent by this computer itself, not by another device or through a proxy.
 fn is_here(req: &Request) -> bool {
@@ -301,51 +356,96 @@ fn head(req: &Request, name: &str) -> Option<String> {
     req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string())
 }
 
+/// Sent by the page itself: another website open in the same browser can send a form here, but
+/// not this header, and the browser names the site it comes from.
+fn from_page(req: &Request) -> bool {
+    let host = head(req, "Host").unwrap_or_default();
+    let foreign = head(req, "Origin").is_some_and(|o| !o.eq_ignore_ascii_case(&format!("http://{host}")));
+    !foreign && head(req, "X-Atlas").is_some()
+}
+
+fn body_of(req: &mut Request) -> Result<String, (u16, String)> {
+    let mut body = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 64 * 1024), &mut body)
+        .map_err(|_| (400, "unreadable request".to_string()))?;
+    Ok(body)
+}
+
+/// `POST /api/settings`: what the panel changed (see `settings::change`). Only from the computer
+/// Atlas runs on: a signed-in phone can tick, but not open doors or change the password.
+fn change_settings(shared: &Arc<Shared>, req: &mut Request) -> Result<Value, (u16, String)> {
+    if !from_page(req) {
+        return Err((403, "not sent by the Atlas page".into()));
+    }
+    if !is_here(req) {
+        return Err((403, "settings can only be changed on the computer Atlas runs on".into()));
+    }
+    let want: Value = serde_json::from_str(&body_of(req)?).unwrap_or_default();
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = settings::change(&shared.cfg_path, &want)?;
+    *shared.cfg.write().unwrap() = cfg.clone();
+    *shared.cfg_error.lock().unwrap() = None;
+    let missing = shared.listen();
+    shared.rebuild();
+    let asked = want.pointer("/host/address").and_then(Value::as_str);
+    if let Some(m) = missing.iter().find(|m| Some(m.as_str()) == asked) {
+        return Err((409, format!("saved, but {m} does not answer yet; Atlas keeps trying")));
+    }
+    Ok(settings::view(&cfg, shared.port, true))
+}
+
 /// `POST /api/tick {path, line, seen, done}`: mark one task. Off unless the config allows it,
-/// and from another device only when a key guards the page.
+/// and from another device only when a password guards the page.
 fn tick(shared: &Shared, req: &mut Request) -> Result<(), (u16, String)> {
     let cfg = shared.cfg.read().unwrap().clone();
     let no = |code: u16, why: &str| Err((code, why.to_string()));
     if !model::editable(&cfg) {
-        return no(403, "read-only: ticking needs edit = true under [server]");
+        return no(403, "ticking is off: turn it on in the settings");
     }
-    // Another website open in the same browser can send a form here, but not this header,
-    // and the browser names the site it comes from.
-    let host = head(req, "Host").unwrap_or_default();
-    let foreign = head(req, "Origin").is_some_and(|o| !o.eq_ignore_ascii_case(&format!("http://{host}")));
-    if foreign || head(req, "X-Atlas").as_deref() != Some("tick") {
+    if !from_page(req) {
         return no(403, "not sent by the Atlas page");
     }
-    if !is_here(req) && s(&cfg["server"], "key").is_none_or(str::is_empty) {
-        return no(403, "ticking from another device needs a key under [server]");
+    if !is_here(req) && !settings::has_key(&cfg) {
+        return no(403, "to tick from this device, first set a phone password in the settings on the computer");
     }
-    let mut body = String::new();
-    if std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 64 * 1024), &mut body).is_err() {
-        return no(400, "unreadable request");
-    }
+    let body = body_of(req)?;
     let v: Value = serde_json::from_str(&body).unwrap_or_default();
-    let (Some(path), Some(line), Some(seen), Some(done)) = (v["path"].as_str(), v["line"].as_u64(), v["seen"].as_str(), v["done"].as_bool()) else {
+    let (Some(path), Some(line), Some(done)) = (v["path"].as_str(), v["line"].as_u64(), v["done"].as_bool()) else {
         return no(400, "incomplete request");
     };
     // one at a time: two quick ticks must not read and write over each other
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    crate::tick::set(&model::vault_of(&cfg), path, line as usize, seen, done)
+    let vault = model::vault_of(&cfg);
+    match (v["item"].as_str(), v["seen"].as_str()) {
+        (Some(item), _) => crate::tick::set_item(&cfg, &vault, path, line as usize, item, done),
+        (None, Some(seen)) => crate::tick::set(&vault, path, line as usize, seen, done),
+        _ => no(400, "incomplete request"),
+    }
 }
 
-/// With `[server] key` set, other devices need it once (`/?key=…`), then a cookie remembers.
-/// This computer needs none, unless the request was passed on by a proxy.
-fn access(shared: &Shared, req: &Request, q: &HashMap<String, String>) -> Access {
-    let cfg = shared.cfg.read().unwrap();
+/// With a password set, other devices need it once (the sign-in page, or `/?key=…`), then a
+/// cookie remembers. This computer needs none, unless the request was passed on by a proxy.
+fn access(shared: &Shared, req: &Request, given: Option<&str>) -> Access {
+    let cfg = shared.cfg.read().unwrap().clone();
     let Some(key) = s(&cfg["server"], "key").filter(|k| !k.is_empty()) else { return Access::Yes };
     if is_here(req) {
         return Access::Yes;
     }
-    let want = cookie_of(key);
+    let want = cookie_of(&shared.cfg_path, key);
     if head(req, "Cookie").is_some_and(|c| c.split(';').filter_map(|p| p.trim().strip_prefix("atlas_key=")).any(|v| same(v, &want))) {
         return Access::Yes;
     }
-    if q.get("key").is_some_and(|k| same(k, key)) { Access::SetCookie(want) } else { Access::No }
+    let Some(given) = given else { return Access::Ask };
+    // One guess at a time, and a wrong one takes half a second: two a second, from all devices.
+    static GUESS: Mutex<()> = Mutex::new(());
+    let _one = GUESS.lock().unwrap_or_else(|e| e.into_inner());
+    if same(given, key) {
+        return Access::SetCookie(want);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    Access::Wrong
 }
 
 // ------------------------------------------------------------------ http
@@ -392,7 +492,7 @@ fn header(k: &str, v: &str) -> Header {
 /// Notes are shown as text, but if markup ever slipped through, this keeps it from loading or
 /// sending anything. `ipc:` is the desktop app's own channel.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-    connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 fn send(req: Request, code: u16, ctype: &str, body: Vec<u8>, extra: &[(&str, &str)]) {
     // Phones on a slow link: the data is mostly text and shrinks to about a quarter.
@@ -426,6 +526,7 @@ fn send_json(req: Request, code: u16, v: &Value) {
     send(req, code, "application/json; charset=utf-8", serde_json::to_vec(v).unwrap_or_default(), &[]);
 }
 
+const LOGIN: &str = include_str!("../../web/dist/login.html");
 const INDEX: &str = include_str!("../../web/dist/index.html");
 const APP: &str = include_str!("../../web/dist/app.js");
 const STYLE: &str = include_str!("../../web/dist/style.css");
@@ -452,32 +553,42 @@ fn asset(name: &str) -> Option<(&'static str, Vec<u8>)> {
     Some((ctype, body.as_bytes().to_vec()))
 }
 
-fn handle(shared: &Shared, mut req: Request) {
+fn handle(shared: &Arc<Shared>, mut req: Request) {
     // DNS-rebinding guard: only answer to the names we listen on
     let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_lowercase());
-    if !host.as_deref().is_some_and(|h| shared.allowed_hosts.iter().any(|a| a == h)) {
+    if !host.as_deref().is_some_and(|h| shared.answers_to(h)) {
         return send(req, 403, "text/plain", b"unknown host".to_vec(), &[]);
     }
     let (path, q) = query(req.url());
-    let write = *req.method() == tiny_http::Method::Post && path == "/api/tick";
-    if !write && *req.method() != tiny_http::Method::Get {
-        return send(req, 405, "text/plain", b"read-only".to_vec(), &[]);
+    let post = *req.method() == tiny_http::Method::Post;
+    if !(post && ["/login", "/api/tick", "/api/settings"].contains(&path.as_str())) && *req.method() != tiny_http::Method::Get {
+        return send(req, 405, "text/plain", b"not possible here".to_vec(), &[]);
     }
-    match access(shared, &req, &q) {
+    let given = if post && path == "/login" {
+        Some(body_of(&mut req).ok().and_then(|b| query(&format!("/?{b}")).1.remove("key")).unwrap_or_default())
+    } else {
+        q.get("key").cloned()
+    };
+    match access(shared, &req, given.as_deref()) {
+        Access::Yes if path == "/login" => return send(req, 303, "text/plain", vec![], &[("Location", "/")]),
         Access::Yes => {}
         // On to the page without the key in its address.
         Access::SetCookie(v) => {
             let cookie = format!("atlas_key={v}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict");
             return send(req, 303, "text/plain", vec![], &[("Set-Cookie", &cookie), ("Location", "/")]);
         }
-        Access::No => {
-            std::thread::sleep(Duration::from_millis(500)); // guessing stays slow
-            return send(req, 401, "text/plain; charset=utf-8", b"This Atlas asks for its key: open /?key=<the key from [server] in atlas.toml>".to_vec(), &[]);
+        Access::Ask | Access::Wrong if path.starts_with("/api/") => {
+            return send_json(req, 401, &json!({ "error": "this Atlas asks for its password: reload the page" }));
+        }
+        a => {
+            let line = if matches!(a, Access::Wrong) { "<p class=\"bad\">That is not the password.</p>" } else { "<p>This map asks for its password.</p>" };
+            return send(req, 401, "text/html; charset=utf-8", LOGIN.replace("<!--message-->", line).into_bytes(), &[]);
         }
     }
-    if write {
-        return match tick(shared, &mut req) {
-            Ok(()) => send_json(req, 200, &json!({ "ok": true })),
+    if post {
+        let done = if path == "/api/tick" { tick(shared, &mut req).map(|()| json!({ "ok": true })) } else { change_settings(shared, &mut req) };
+        return match done {
+            Ok(v) => send_json(req, 200, &v),
             Err((code, why)) => send_json(req, code, &json!({ "error": why })),
         };
     }
@@ -499,6 +610,11 @@ fn handle(shared: &Shared, mut req: Request) {
             } else {
                 send(req, 200, "application/json; charset=utf-8", body.to_vec(), &[("ETag", &cur)]);
             }
+        }
+        "/api/settings" => {
+            let here = is_here(&req);
+            let cfg = shared.cfg.read().unwrap().clone();
+            send_json(req, 200, &settings::view(&cfg, shared.port, here))
         }
         "/api/history" => {
             let body = shared.state.lock().unwrap().history.clone();
@@ -530,83 +646,32 @@ fn handle(shared: &Shared, mut req: Request) {
 /// Start everything; returns the bound addresses. Blocks if `block`.
 pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, String> {
     let port = crate::spec::n(&cfg["server"], "port").unwrap_or(8790.0) as u16;
-    let mut hosts: Vec<String> = crate::spec::list(&cfg["server"], "hosts")
-        .into_iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    if hosts.is_empty() {
-        hosts.push("127.0.0.1".into());
-    }
-    let mut allowed = vec![format!("localhost:{port}")];
-    allowed.extend(hosts.iter().map(|h| format!("{h}:{port}")));
     let shared = Arc::new(Shared {
         cfg_path: cfg_path.canonicalize().unwrap_or(cfg_path.to_path_buf()),
         cfg: RwLock::new(cfg),
         state: Mutex::new(State::default()),
         changed: Condvar::new(),
         names: Mutex::new((None, HashMap::new())),
-        allowed_hosts: allowed,
+        port,
+        listening: Mutex::default(),
+        retrying: AtomicBool::new(false),
         cfg_error: Mutex::new(None),
         history_saved: Mutex::new(None),
         kept: Mutex::default(),
         unsaved: AtomicBool::new(false),
     });
     shared.rebuild();
-    let listen = |addr: &str| -> Result<std::thread::JoinHandle<()>, String> {
-        let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
-        let sh = shared.clone();
-        Ok(std::thread::spawn(move || {
-            for req in server.incoming_requests() {
-                let sh = sh.clone();
-                std::thread::spawn(move || handle(&sh, req));
-            }
-        }))
-    };
-    let (mut bound, mut threads, mut missing) = (vec![], vec![], vec![]);
-    for host in &hosts {
-        let addr = format!("{host}:{port}");
-        match listen(&addr) {
-            Ok(t) => {
-                bound.push(format!("http://{addr}"));
-                threads.push(t);
-            }
-            Err(e) => {
-                eprintln!("atlas: cannot listen on {addr} yet ({e}); retrying every 30 s");
-                missing.push(addr);
-            }
-        }
-    }
+    let missing = shared.listen();
+    let bound: Vec<String> = settings::hosts(&shared.cfg.read().unwrap()).iter()
+        .filter(|h| !missing.contains(h)).map(|h| format!("http://{h}:{port}")).collect();
     if bound.is_empty() {
-        return Err(format!("could not listen on any of {hosts:?} port {port}"));
-    }
-    if !missing.is_empty() {
-        // An address that is not up yet (a VPN interface at boot, say) is retried in the background.
-        let sh = shared.clone();
-        std::thread::spawn(move || {
-            while !missing.is_empty() {
-                std::thread::sleep(Duration::from_secs(30));
-                missing.retain(|addr| match tiny_http::Server::http(addr.as_str()) {
-                    Ok(server) => {
-                        eprintln!("atlas: now listening on {addr}");
-                        let sh = sh.clone();
-                        std::thread::spawn(move || {
-                            for req in server.incoming_requests() {
-                                let sh = sh.clone();
-                                std::thread::spawn(move || handle(&sh, req));
-                            }
-                        });
-                        false
-                    }
-                    Err(_) => true,
-                });
-            }
-        });
+        return Err(format!("could not listen on any of {missing:?} port {port}"));
     }
     let sh = shared.clone();
     std::thread::spawn(move || watch(sh));
     if block {
-        for t in threads {
-            let _ = t.join();
+        loop {
+            std::thread::park();
         }
     }
     Ok(bound)

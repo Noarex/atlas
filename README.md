@@ -1,6 +1,6 @@
 # Atlas
 
-A read-only progress map for a folder of markdown notes (an Obsidian vault, say).
+A live progress map for a folder of markdown notes (an Obsidian vault, say).
 You keep writing notes the way you already do. Atlas reads them, live, and shows
 where you stand: your notes stay the only record of your data, and there is no account and no cloud.
 What you do keep is one config file that says where each number lives in your notes; when a note or
@@ -16,8 +16,13 @@ heading it names is renamed, Atlas says so.
   moved over a day, week, month, year or all time.
 
 If something cannot be read it says `no data`, never `0`. A percent that leaves something out says so. There are no streak counters.
-Atlas never writes to your notes, unless you let it tick tasks (`edit = true`, off by default):
-then it changes the one character between the brackets of that `- [ ]` line.
+
+**Ticking.** Atlas only reads, until you switch on "tick tasks" in the settings (`c`). Then the boxes on
+Home and in open notes can be clicked, also from your phone. It writes the mark into your note and nothing else:
+`[ ]` ↔ `[x]` on a task line, or a `✓` in front of an item in your plan table. If the note has changed
+since you saw it, Atlas refuses and shows you the new version.
+
+![Settings](docs/screenshots/settings.png)
 
 | Tree | Road | Progress |
 |---|---|---|
@@ -36,8 +41,27 @@ Download the file for your system from the [latest release](https://github.com/N
 | macOS | `Atlas_<version>_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
 | Windows | `Atlas_<version>_x64-setup.exe` or `_x64_en-US.msi` |
 
-The builds are not signed. On macOS, the first time: right-click Atlas → Open (or
-`xattr -dr com.apple.quarantine /Applications/Atlas.app`). On Windows: "More info" → "Run anyway".
+The Linux files are signed; the Windows and macOS ones are not yet, so the system asks the first time. On Windows:
+"More info" → "Run anyway". On macOS: right-click Atlas → Open (or
+`xattr -dr com.apple.quarantine /Applications/Atlas.app`).
+
+### Check a download
+
+Every file for every system can be checked with the [GitHub command line tool](https://cli.github.com). It proves that
+the file was built from this repository by its public release workflow, and not changed since:
+
+```sh
+gh attestation verify <file> --repo Noarex/atlas
+```
+
+On Linux you can also use the release key, [`packaging/atlas-release-key.asc`](packaging/atlas-release-key.asc)
+(fingerprint `1B07 D8B7 2F95 1DFB 90A8 BBCF 9702 15B4 214F 1A93`):
+
+```sh
+gpg --import atlas-release-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS
+sudo rpm --import atlas-release-key.asc && rpm -K Atlas-<version>-1.x86_64.rpm   # the .rpm carries its own signature
+```
 
 ## First start
 
@@ -74,17 +98,16 @@ atlas dump            print the full JSON snapshot
 window around it. If you do not want to run an unsigned app, build the `atlas` command from source
 (below) and open `http://127.0.0.1:8790`.
 
-**On your phone:** add the computer's LAN or VPN address (Tailscale works well) to
-`[server] hosts`, run `atlas serve` (or the [user service](packaging/atlas.service)),
-open `http://<address>:8790`. Anyone who can reach that address can read the notes, so on
-a network you share with others also set `[server] key`: each device then opens
-`http://<address>:8790/?key=<your key>` once. The connection itself is plain HTTP; use a VPN
-outside your home. The server only answers GET and only for the listed addresses. It never
-serves folders listed under `private`; with `only` it serves nothing but the folders you list.
+**On your phone:** open the settings (`c`) on the computer. They list its VPN (Tailscale works well) and home
+network addresses: set a phone password, switch an address on, and open it on the phone, which asks for the
+password once. No restart is needed. Without a password only a VPN address can be switched on, and nothing can be ticked from
+the phone. Settings can only be changed on the computer itself. The connection is plain HTTP, so use a VPN outside your home.
+To keep Atlas reachable without the window, run `atlas serve` as a [user service](packaging/atlas.service). Folders listed
+under `private` are never served; with `only`, nothing but the folders you list is.
 
 ## Keys
 
-`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian · `c` config: the file's path and any problems; in the desktop app also `e` open it in your editor, `f` show it in the file manager, `n` pick another notes folder
+`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian · `c` settings: ticking, phone access and password, any problems, the config's path; in the desktop app also `e` open it in your editor, `f` show it in the file manager, `n` pick another notes folder
 
 ## Build from source
 
@@ -107,8 +130,10 @@ npm ci && npx tauri build
 core/   Rust. Reads notes, builds one JSON snapshot, serves it.
   md.rs       markdown pieces: frontmatter, sections, tables, checklists
   dates.rs    finds dates in text ("4 Jan", "2027-01-04"), month names from the config
-  model.rs    config -> metrics, the tree, today, the road
+  model.rs    config -> today, plan, log, the road; model/ has the notes folder, metrics and tree
   server.rs   tiny HTTP server, file watcher, long-poll /api/data
+  tick.rs     the only code that writes into a note
+  settings.rs what the settings panel can change in the config
   init.rs     starter config for a notes folder
   theme.rs    gruvbox / slate / nord
 web/    TypeScript UI (no framework), bundled by esbuild and embedded into the binary.
@@ -125,12 +150,25 @@ Idle, it uses no CPU to speak of; the server takes about 20 MB of memory.
 The code was written by an AI, so judge it by what is checked. Every push runs the tests on Linux,
 macOS and Windows. They cover the note reader (tables, tasks, code blocks, comments, Windows line ends, dates in words
 and numbers), broken and misspelt configs, private folders, access from other devices, and that a
-tick changes one byte and nothing else. Known limits:
+tick changes its mark and nothing else. Known limits:
 
 - It reads the common part of markdown, not all of it: no HTML tables, no Dataview queries.
 - A changed note rebuilds the whole picture; what did not change comes from a cache. With 4,000
   notes (19 MB) and 20 of them changing every second, that took about a tenth of one CPU core.
-- The connection is plain HTTP, and the installers are not signed.
+- The connection is plain HTTP.
+- The Windows and macOS installers are not signed yet.
+
+## Code signing policy
+
+- **Linux:** the `.rpm`, the `.AppImage` and the checksum list of each release are signed with the release key above.
+- **Windows:** Atlas is applying to the free programme for open source projects. Once accepted: free code signing provided by
+  [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+- **Roles:** author, reviewer and approver of every release: [Noarex](https://github.com/Noarex).
+- **What gets signed:** only files built from this repository by [its release workflow](.github/workflows/release.yml).
+- **Privacy:** this program will not transfer any information to other networked systems unless specifically requested by
+  the user or the person installing or operating it.
+- **Uninstall:** Windows: Settings → Apps → Atlas. macOS: move Atlas to the bin. Linux: your package manager, or delete the AppImage.
+  Your config stays in the folder shown under `c`; delete it if you no longer want it.
 
 ## License
 

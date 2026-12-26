@@ -8,6 +8,7 @@ private = []                    # folders Atlas must never read
 [server]
 hosts = ["127.0.0.1"]
 port = 8791
+edit = true                     # the page may tick tasks in the notes
 
 [locale]                        # month/day names your notes use (English is the default)
 day_starts_at = 5               # 00:00-04:59 still counts as the previous day

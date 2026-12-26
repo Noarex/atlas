@@ -78,6 +78,6 @@ export function norm(s: string): string {
 }
 
 /** A box that ticks its task in the note (only drawn when the config allows editing). */
-export function tick(path: string, line: number, seen: string, done: boolean): string {
-  return `<button class="tick ${done ? "ok" : ""}" title="${done ? "open it again" : "tick it"} in ${esc(path)}" aria-pressed="${done}" data-tick="${line}" data-path="${esc(path)}" data-seen="${esc(seen)}">[${done ? "x" : " "}]</button>`;
+export function tick(path: string, line: number, seen: string, done: boolean, inRow = false): string {
+  return `<button class="tick ${done ? "ok" : ""}" title="${done ? "open it again" : "tick it"} in ${esc(path)}" aria-pressed="${done}" data-tick="${line}" data-path="${esc(path)}" data-${inRow ? "item" : "seen"}="${esc(seen)}">[${done ? "x" : " "}]</button>`;
 }

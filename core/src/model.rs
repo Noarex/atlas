@@ -65,8 +65,10 @@ pub struct PlanItem {
     pub done: bool,
     pub dropped: bool,
     pub source: String,
-    /// for a task line in the day's note: its line (from 0) and the line as written
+    /// where it can be ticked: its line (from 0) and that line as written
     pub task: Option<(usize, String)>,
+    /// one of several items in a table row, not a task line of its own
+    pub in_row: bool,
 }
 
 pub struct Ctx<'a> {
@@ -322,6 +324,8 @@ pub fn valid_strftime(fmt: &str) -> bool {
     !fmt.is_empty() && write!(String::new(), "{}", NaiveDate::default().format(fmt)).is_ok()
 }
 
+pub const DEFAULT_SPLIT: &str = " · ";
+
 fn split_items(cell: &str, sep: &str) -> Vec<String> {
     let parts: Vec<String> = if sep.is_empty() {
         vec![cell.trim().to_string()]
@@ -347,14 +351,20 @@ pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
     for src in list(ctx.cfg, "plan") {
         let Some(body) = ctx.body(src) else { continue };
         let (dcol, vcol) = (u(src, "date_col", 0), u(src, "value_col", 1));
-        for table in md::tables(&body) {
-            for row in table.iter().skip(1) {
+        let sep = s(src, "split").unwrap_or(DEFAULT_SPLIT);
+        // where the rows are in the note, for the page to tick their items
+        let note = s(src, "file").filter(|_| editable(ctx.cfg) && src.get("tick") != Some(&Value::Bool(false))).and_then(|f| ctx.vault.read(f));
+        let start = note.as_ref().and_then(|t| md::section_at(t, s(src, "section"))).map_or(0, |(_, at)| at);
+        let lines: Vec<&str> = note.as_ref().map(|t| t.lines().collect()).unwrap_or_default();
+        for table in md::tables_at(&body) {
+            for (at, row) in table.iter().skip(1) {
                 if row.len() <= dcol.max(vcol) {
                     continue;
                 }
                 let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
-                for raw in split_items(&row[vcol], s(src, "split").unwrap_or(" · ")) {
+                for raw in split_items(&row[vcol], sep) {
                     let (done, dropped) = classify(&raw);
+                    let line = lines.get(start + at).filter(|l| crate::tick::spot(l, &raw, sep).is_some() && crate::tick::flip(&raw, !done).is_some());
                     out.push(PlanItem {
                         date: d,
                         text: md::plain(&raw).replace("~~", ""),
@@ -362,7 +372,8 @@ pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
                         done,
                         dropped,
                         source: s(src, "file").unwrap_or("").to_string(),
-                        task: None,
+                        task: line.map(|l| (start + at, l.to_string())),
+                        in_row: true,
                     });
                 }
             }
@@ -378,7 +389,7 @@ pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
                 let plain = md::plain(&t.text).replace("~~", "");
                 if !plain.is_empty() {
                     out.push(PlanItem { date, text: plain, raw: t.text, done: t.done && !t.dropped, dropped: t.dropped,
-                                        source: source.clone(), task: Some((t.line, lines[t.line].to_string())) });
+                                        source: source.clone(), task: Some((t.line, lines[t.line].to_string())), in_row: false });
                 }
             }
         }
@@ -391,7 +402,11 @@ fn plan_json(ctx: &Ctx, p: &PlanItem) -> Value {
     let mut v = json!({ "text": p.text, "raw": p.raw, "done": p.done, "dropped": p.dropped, "source": p.source });
     if let Some((line, seen)) = p.task.as_ref().filter(|_| editable(ctx.cfg)) {
         v["line"] = json!(line);
-        v["seen"] = json!(seen);
+        if p.in_row {
+            v["in_row"] = json!(true); // its text (`raw`) is enough to find it again
+        } else {
+            v["seen"] = json!(seen);
+        }
     }
     v
 }
@@ -582,7 +597,7 @@ fn unknown_keys(cfg: &Value, out: &mut Vec<String>) {
         "aggregate", "days", "date", "good", "bad", "min_coverage", "part", "name", "weight"];
     const CHILDREN: &[&str] = &["kind", "file", "section", "glob", "exclude", "pattern", "optional", "table", "title_col", "detail_col",
         "title_max", "done", "stage_max", "match_log"];
-    const ROWS: &[&str] = &["file", "section", "table", "optional", "filter", "group", "prefix", "label_split", "split", "date_col", "label_col", "value_col"];
+    const ROWS: &[&str] = &["file", "section", "table", "optional", "filter", "group", "prefix", "label_split", "split", "date_col", "label_col", "value_col", "tick"];
     let mut check = |at: &str, v: &Value, keys: &[&str]| {
         for k in v.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| !keys.contains(&k.as_str())) {
             out.push(format!("unknown setting {k:?} in {at}"));

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+- **Settings panel** (`c`, or "settings" in the bottom bar): switch ticking on, open Atlas for your phone and set the
+  phone password there. No config editing, no restart. It only works on the computer Atlas runs on.
+- **Ticking covers the whole plan.** Items in a `[[plan]]` table can be ticked too: Atlas puts a `✓` in front of the item and
+  takes it away again. Before, only `- [ ]` tasks had a box to click. `tick = false` leaves a table alone.
+- **Sign-in page.** The phone asks for the password once. Before, you had to open a link with the password in it. (Old links
+  still work.) A new password signs all other devices out.
+- A home network address can only be opened with a password.
+- **Signed Linux files:** the `.rpm`, the `.AppImage` and the list of checksums are signed, and every installer for every system
+  can be checked with `gh attestation verify`. See "Check a download" in the README.
+- Atlas is no longer described as read-only: it still writes nothing until you switch ticking on.
+- The release pages of 0.3.0 to 0.5.1 had lost their patch notes. They are back.
+
 ## 0.5.1
 
 - A percent says what it leaves out: "1 of 2 parts have data", or "source missing" when a note

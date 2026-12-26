@@ -1,8 +1,8 @@
 # Build and install on Arch Linux:  makepkg -si
 pkgname=atlas-notes
-pkgver=0.5.1
+pkgver=0.6.0
 pkgrel=1
-pkgdesc="A read-only progress map for a folder of markdown notes (Obsidian vaults too)"
+pkgdesc="A live progress map for a folder of markdown notes (Obsidian vaults too)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Noarex/atlas"
 license=('MIT')

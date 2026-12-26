@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderMd } from "../src/markdown";
+import { rows } from "../src/settings";
 import { bar, color, esc, gaps, inline, norm, parseISO, pct } from "../src/util";
 
 test("nothing from a note becomes markup", () => {
@@ -78,4 +79,17 @@ test("days are local days, and search ignores case and accents", () => {
   const d = parseISO("2027-01-04");
   assert.deepEqual([d.getFullYear(), d.getMonth(), d.getDate()], [2027, 0, 4]);
   assert.equal(norm("Éclair"), norm("eclair"));
+});
+
+test("the settings panel shows what is on, and locks an open network without a password", () => {
+  const lan = { host: "192.168.1.5", url: "http://192.168.1.5:8790", on: false, vpn: false };
+  const open = rows({ here: true, edit: true, key: false, addresses: [lan] });
+  assert.match(open, /aria-checked="true" data-edit/);
+  assert.match(open, /data-host="192\.168\.1\.5" disabled/);
+  assert.doesNotMatch(open, /data-nokey/);
+  const safe = rows({ here: true, edit: false, key: true, addresses: [lan] });
+  assert.match(safe, /aria-checked="false" data-edit/);
+  assert.doesNotMatch(safe, /disabled/);
+  assert.match(safe, /data-nokey/);
+  assert.doesNotMatch(rows({ here: false }), /<button|<input/);
 });

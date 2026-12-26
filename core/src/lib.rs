@@ -1,13 +1,15 @@
-//! Atlas: a read-only progress map built from a folder of markdown notes.
+//! Atlas: a live progress map built from a folder of markdown notes.
 
 pub mod cli;
 pub mod config;
 pub mod dates;
+pub mod files;
 pub mod history;
 pub mod init;
 pub mod md;
 pub mod model;
 pub mod server;
+pub mod settings;
 pub mod spec;
 pub mod theme;
 pub mod tick;

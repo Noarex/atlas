@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 pub const COMMANDS: &[&str] = &["serve", "check", "dump", "init", "backfill", "help", "-h", "--help", "-V", "--version"];
 
-const HELP: &str = "atlas: a read-only progress map for a folder of markdown notes
+const HELP: &str = "atlas: a live progress map for a folder of markdown notes
 
 usage: atlas [serve|check|dump|init|backfill] [--config PATH]
 

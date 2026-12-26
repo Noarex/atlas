@@ -5,7 +5,7 @@ Atlas reads one TOML file: `$ATLAS_CONFIG`, else `~/.config/atlas/atlas.toml`
 first start, `atlas init /path/to/notes` does the same from a terminal, and
 [`example/atlas.toml`](../example/atlas.toml) uses every feature against a made-up vault.
 Atlas reloads the file when you save it. If an edit does not parse, the last good
-config stays in use and the error is listed in the status line and under `c` (config).
+config stays in use and the error is listed in the status line and under `c` (settings).
 `atlas check` prints what it understood, lists problems and exits with 1 if there are any.
 
 The config points into your notes, so renaming a note, a heading or a table column can break a
@@ -34,11 +34,14 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 | key | default | meaning |
 |---|---|---|
 | `port` | `8790` | |
-| `hosts` | `["127.0.0.1"]` | addresses to listen on. Add a LAN or VPN address (Tailscale, say) to open Atlas on your phone. Requests for any other host name are refused. If an address is not up yet, Atlas retries every 30 s. A change needs a restart. |
-| `edit` | `false` | `true` lets the page tick tasks: `- [ ]` ↔ `- [x]` in the day's note on Home and in any open note. Atlas changes that one character in place, and refuses if the line is no longer the one you saw. From another device it also needs `key` |
-| `key` | | a password for other devices. Each one opens `http://<address>:8790/?key=<key>` once and is remembered by a cookie. This computer itself needs none |
+| `hosts` | `["127.0.0.1"]` | addresses to listen on. Add a LAN or VPN address (Tailscale, say) to open Atlas on your phone. Requests for any other host name are refused. If an address is not up yet, Atlas retries every 30 s. Changes apply at once. |
+| `edit` | `false` | `true` lets the page tick tasks: `- [ ]` ↔ `- [x]` in the day's note on Home and in any open note, and `✓` in front of an item of a `[[plan]]` table. Atlas changes only that mark, and refuses if the line is no longer the one you saw. From another device it also needs `key` |
+| `key` | | a password for other devices, at least 6 characters. Each one is asked for it once and remembered by a cookie; a new password signs them all out. This computer itself needs none |
 
-Without `edit = true` the server only answers GET and never writes to the notes folder. Without a `key`, anyone who can
+All three (`hosts`, `edit`, `key`) can be set in the settings panel (`c`), on this computer only. The panel changes just those
+lines of the file; your comments and order stay.
+
+Without `edit = true` Atlas never writes to the notes folder. Without a `key`, anyone who can
 reach a listed address can read the notes; Atlas reports that for every address that is not this
 computer or a Tailscale one. It speaks plain HTTP, so the key can be seen on the network it travels
 over: use a VPN outside your home.
@@ -103,6 +106,7 @@ A markdown table whose first column is a date and second column the items of tha
 | `file`, `section` | | the note and (optional) heading the table is under |
 | `date_col`, `value_col` | `0`, `1` | columns |
 | `split` | `" · "` | separator between items in one cell |
+| `tick` | `true` | with `[server] edit`, items can be ticked on the page: Atlas puts `✓ ` in front of the item, and takes it away again. `false` for a table that another program writes |
 
 An item starting with `✓`, `✅` or `[x]` is done; a ~~struck~~ item is dropped.
 Today's items go to Home, the next three days below them, and items matching a node's

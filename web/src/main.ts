@@ -1,5 +1,6 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
+import { openSettings, refreshSettings, settingsKey } from "./settings";
 import type { Data, DayView, History, Metric, Milestone, Node, Part, PlanEntry, Point, Today } from "./types";
 import { tick, $, $$, DAYS, MONTHS, bar, color, dlabel, esc, gaps, inline, norm, parseISO, pct, rel, whole } from "./util";
 
@@ -37,39 +38,10 @@ function ancestors(id: string): Node[] {
 const obsidian = (path: string) =>
   `obsidian://open?vault=${encodeURIComponent(D().vault_name)}&file=${encodeURIComponent(path.replace(/\.md$/, ""))}`;
 
-// ------------------------------------------------------------ config panel
-// Inside the desktop app the page may call a few window commands (see
-// app/capabilities); in a browser the panel only shows the path and problems.
-type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-const app = (): Invoke | null => (window as unknown as { __TAURI__?: { core?: { invoke: Invoke } } }).__TAURI__?.core?.invoke ?? null;
-
-function configPanel(show = true): void {
-  const el = $("#cfgpanel")!;
-  el.hidden = !show;
-  if (!show || !S.data) return;
-  const probs = D().problems;
-  const inApp = app();
-  el.innerHTML = `<h2>config<span class="spacer"></span><span class="muted"><kbd>esc</kbd> close</span></h2>
-    <div class="cfgbody">
-      <div class="muted">file</div><div class="path">${esc(D().config_path ?? "?")}</div>
-      <div class="muted">problems</div>
-      <div>${probs.length ? `<ul>${probs.map(p => `<li class="warn">${esc(p)}</li>`).join("")}</ul>` : '<span class="ok">none</span>'}</div>
-      <div class="muted">atlas</div><div>${esc(D().version ?? "?")}</div>
-      <div class="muted">reload</div><div>saving the file updates this page; a broken edit is listed above and the last good config stays</div>
-    </div>
-    ${inApp ? `<div class="cfgacts">
-      <button data-act="open_config"><kbd>e</kbd> open in editor</button>
-      <button data-act="show_config"><kbd>f</kbd> show in folder</button>
-      <button data-act="change_folder"><kbd>n</kbd> choose another notes folder…</button>
-      <span class="err" id="cfgerr"></span></div>` : ""}`;
-  el.querySelectorAll<HTMLElement>("button[data-act]").forEach(b => b.addEventListener("click", () => {
-    app()!(b.dataset.act!).catch(e => { $("#cfgerr")!.textContent = String(e); });
-  }));
-}
-
 // ------------------------------------------------------------ data (live)
 async function load(tag: string, wait: number): Promise<void> {
   const r = await fetch(`/api/data?tag=${encodeURIComponent(tag)}&wait=${wait}`, { cache: "no-store", signal: AbortSignal.timeout((wait + 10) * 1000) });
+  if (r.status === 401) location.reload();     // the password changed: the server shows its sign-in page
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
   S.lastSync = Date.now();
@@ -183,7 +155,7 @@ function route(): void {
 // ------------------------------------------------------------ render
 function render(keepScroll = false, live = false): void {
   if (!S.data) return;
-  if (!$("#cfgpanel")!.hidden) configPanel();
+  refreshSettings(D());
   $$("#tabs a").forEach(a => a.classList.toggle("on", a.dataset.view === S.view));
   const panes = () => $$("main, .tree, .detail");
   const scroll = keepScroll ? panes().map(e => e.scrollTop) : null;
@@ -326,7 +298,7 @@ function planState(p: PlanEntry, t: Today): { cls: string; tag: string } {
 }
 
 function planBox(p: PlanEntry): string {
-  if (D().edit && p.line != null && !p.dropped) return tick(p.source, p.line, p.seen ?? "", p.done);
+  if (D().edit && p.line != null && !p.dropped) return tick(p.source, p.line, (p.in_row ? p.raw : p.seen) ?? "", p.done, p.in_row);
   return `<span class="box">[${p.done ? "x" : p.dropped ? "~" : " "}]</span>`;
 }
 
@@ -339,7 +311,7 @@ async function sendTick(b: HTMLElement): Promise<void> {
   try {
     const r = await fetch("/api/tick", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Atlas": "tick" },
-      body: JSON.stringify({ path: b.dataset.path, line: +b.dataset.tick!, seen: b.dataset.seen, done }),
+      body: JSON.stringify({ path: b.dataset.path, line: +b.dataset.tick!, seen: b.dataset.seen, item: b.dataset.item, done }),
     });
     if (!r.ok) error = (await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`;
   } catch { error = "no connection"; }
@@ -757,13 +729,7 @@ document.addEventListener("click", e => {
 document.addEventListener("keydown", e => {
   if (!S.data) return;
   const panel = $("#cfgpanel")!;
-  if (!panel.hidden) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const act = ({ e: "open_config", f: "show_config", n: "change_folder" } as Record<string, string>)[e.key];
-    if (e.key === "Escape" || e.key === "c") { e.preventDefault(); configPanel(false); }
-    else if (act && app()) app()!(act).catch(err => { $("#cfgerr")!.textContent = String(err); });
-    return;
-  }
+  if (!panel.hidden) return settingsKey(D(), e);
   const search = $("#search")!;
   if (!search.hidden) {
     const items = $$("#hits li");
@@ -782,7 +748,7 @@ document.addEventListener("keydown", e => {
   if ((e.target instanceof Element && e.target.matches("input,textarea")) || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   if (k === "/") { e.preventDefault(); return openSearch(); }
-  if (k === "c") return configPanel();
+  if (k === "c") return void openSettings(D());
   if (/^[1-4]$/.test(k)) return go(VIEWS[+k - 1]);
   if (k === "Escape" && S.view === "progress" && S.psel) return go("progress");
   if (k === "Escape") return history.back();
@@ -808,7 +774,7 @@ document.addEventListener("keydown", e => {
 });
 
 document.addEventListener("click", e => {
-  if ((e.target as Element).closest("[data-cfg]")) configPanel();
+  if ((e.target as Element).closest("[data-cfg]") && S.data) void openSettings(D());
 });
 $("#q")!.addEventListener("input", e => searchHits((e.target as HTMLInputElement).value));
 window.addEventListener("hashchange", route);

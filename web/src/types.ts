@@ -71,7 +71,7 @@ export interface Node {
 }
 
 export interface Check { name: string; done: boolean; time: string | null; text: string | null }
-export interface PlanEntry { text: string; raw: string; done: boolean; dropped: boolean; source: string; line?: number; seen?: string }
+export interface PlanEntry { text: string; raw: string; done: boolean; dropped: boolean; source: string; line?: number; seen?: string; in_row?: boolean }
 export interface Counter { id: string; title: string; metric: Metric | null; pct: number | null }
 
 export interface Today {

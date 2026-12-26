@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atlas</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1d2021; color: #ebdbb2; font: 16px/1.5 system-ui, sans-serif; }
+  form { width: min(340px, 86vw); border: 1px solid #fabd2f; padding: 20px; box-sizing: border-box; }
+  h1 { font-size: 18px; margin: 0 0 4px; } h1 span { color: #fabd2f; }
+  p { margin: 0 0 14px; color: #a89984; } p.bad { color: #fb4934; }
+  input, button { width: 100%; box-sizing: border-box; border-radius: 0; font: inherit; padding: 10px; border: 1px solid #504945; background: #282828; color: inherit; -webkit-appearance: none; appearance: none; }
+  input:focus { outline: none; border-color: #fabd2f; }
+  button { margin-top: 10px; background: #fabd2f; color: #1d2021; border-color: #fabd2f; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1><span>◆</span> atlas</h1>
+  <!--message-->
+  <input type="password" name="key" aria-label="password" placeholder="password" autocomplete="current-password" autofocus required>
+  <button>open</button>
+</form>
+</body>
+</html>

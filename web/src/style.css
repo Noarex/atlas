@@ -59,7 +59,7 @@ main#view { overflow: auto; padding: 14px; min-height: 0; }
 .check.done .box { color: var(--green); }
 .check .t { color: var(--muted); font-size: 11px; margin-left: 4px; }
 ul.plain { list-style: none; margin: 0; padding: 0; }
-ul.plan li { display: grid; grid-template-columns: 3.2ch 1fr auto; padding: 2px 0; }
+ul.plan li { display: grid; grid-template-columns: 3.9ch 1fr auto; padding: 2px 0; }
 ul.plan li .box { color: var(--muted); }
 ul.plan li.done .box { color: var(--green); }
 ul.plan li.past .txt { color: var(--muted); }
@@ -173,19 +173,24 @@ table.list tr.nextup td { background: color-mix(in srgb, var(--accent) 10%, tran
 #hits li .p { color: var(--muted); font-size: 11px; margin-left: auto; }
 
 #cfgpanel {
-  position: fixed; top: 12%; left: 50%; transform: translateX(-50%); width: min(760px, 94vw);
+  position: fixed; top: 8%; left: 50%; transform: translateX(-50%); width: min(780px, 94vw); max-height: 86vh; overflow: auto;
   background: var(--bg); border: 1px solid var(--accent); box-shadow: 0 10px 40px #0008; z-index: 9;
 }
-#cfgpanel .cfgbody { display: grid; grid-template-columns: 90px 1fr; gap: 8px 14px; padding: 12px 14px; }
-#cfgpanel .path { font-family: var(--mono); word-break: break-all; }
+#cfgpanel .cfgbody { display: grid; grid-template-columns: 80px 1fr; gap: 14px 14px; padding: 12px 0; line-height: 1.6; }
+#cfgpanel .path { word-break: break-all; }
 #cfgpanel ul { margin: 0; padding-left: 16px; }
-#cfgpanel .cfgacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 14px 14px; }
-#cfgpanel button {
-  background: var(--bg_alt); color: var(--text); border: 1px solid var(--overlay); border-radius: 0;
-  font: 13px var(--mono); padding: 6px 10px; cursor: pointer;
+#cfgpanel .cfgacts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#cfgpanel button, #cfgpanel input {
+  background: var(--bg_alt); color: var(--text); border: 1px solid var(--overlay); font: 13px var(--mono); padding: 6px 10px;
 }
-#cfgpanel button:hover { border-color: var(--accent); }
-#cfgpanel .err { color: var(--red, #fb4934); }
+#cfgpanel input { width: min(340px, 100%); }
+#cfgpanel button { cursor: pointer; }
+#cfgpanel button:hover, #cfgpanel button:focus-visible, #cfgpanel input:focus { border-color: var(--accent); outline: none; }
+#cfgpanel button:disabled { opacity: .5; cursor: default; border-color: var(--overlay); }
+#cfgpanel .switch { background: none; border-color: transparent; padding: 2px 6px 2px 0; text-align: left; }
+#cfgpanel .switch .box { color: var(--muted); }
+#cfgpanel .switch.on .box { color: var(--green); }
+#cfgpanel .plain { background: none; border: 0; padding: 0; color: var(--muted); font-size: 12px; }
 [data-cfg] { cursor: pointer; }
 
 @media (max-width: 900px) {
@@ -224,7 +229,7 @@ ul.parts li .k { flex: 1; }
 .legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; }
 
 /* a task that can be ticked: a finger-sized target around a character-sized box */
-.tick { font: inherit; color: var(--muted); background: none; border: 0; padding: 8px 6px; margin: -8px 0 -8px -6px; cursor: pointer; white-space: pre; }
+.tick { font: inherit; color: var(--muted); background: none; border: 0; padding: 8px 6px; margin: -8px 1px -8px -6px; cursor: pointer; white-space: pre; }
 .tick.ok { color: var(--green); }
 .tick:hover, .tick:focus-visible { color: var(--accent); }
 .tick[disabled] { cursor: default; opacity: .6; }
