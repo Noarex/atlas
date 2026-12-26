@@ -35,13 +35,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            args: ""
-          - os: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - os: macos-latest
-            args: "--target x86_64-apple-darwin"
           - os: windows-latest
-            args: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,8 +45,6 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ startsWith(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: swatinem/rust-cache@v2
       - run: npm ci && npm --prefix web ci
       - uses: tauri-apps/tauri-action@v0
@@ -60,7 +52,31 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           releaseId: ${{ needs.create.outputs.id }}
-          args: ${{ matrix.args }}
+
+  # On its own: GitHub's macOS runners can stay queued until the job is cancelled. The release doesn't wait for them, the .dmg files join it later.
+  macos:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+      - run: npm ci && npm --prefix web ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          releaseId: ${{ needs.create.outputs.id }}
+          args: --target ${{ matrix.target }}
 
   publish:
     needs: [create, build]
