@@ -9,14 +9,15 @@ heading it names is renamed, Atlas says so.
 ![Home](docs/screenshots/home.png)
 
 - **Home**: today's checks, plan and log (step to any other day with ← →), the next few days, "you are here" on the road ahead, a small map.
-- **Tree**: one big goal broken into areas, projects, topics and single records. Every node shows
+- **Tree**: one big goal, or several side by side, broken into areas, projects, topics and single records. Every node shows
   how full it is, what happened (matching log lines), what is next (matching plan rows) and its source note.
 - **Road**: milestones on a time line that compresses the far future.
 - **Progress**: one card per measured thing. Open one to see how the number is calculated and how it
   moved over a day, week, month, year or all time.
 
 If something cannot be read it says `no data`, never `0`. There are no streak counters.
-Atlas never writes to your notes.
+Atlas never writes to your notes, unless you let it tick tasks (`edit = true`, off by default):
+then it changes the one character between the brackets of that `- [ ]` line.
 
 | Tree | Road | Progress |
 |---|---|---|
@@ -44,7 +45,13 @@ Open Atlas and pick your notes folder (Obsidian vaults on the computer are liste
 Atlas writes a starter config and shows the map right away:
 
 - your daily notes (found from Obsidian's settings, or the folder full of `YYYY-MM-DD.md` files) become the log;
-- every top folder becomes a node, filled by its ticked tasks (`- [x]`) out of all tasks.
+- tasks (`- [ ]`) in the day's note appear on Home as that day's plan;
+- every top folder becomes a node that counts its ticked tasks. It is a count and not a percent,
+  because "buy milk" and "ship v1.0" are not the same amount of progress.
+
+That is all Atlas can know by itself. The rest you point out in the config, a few lines each: the
+table that holds your plan, the dates on the road, and the number in your notes that really
+measures a goal (pages, kilos, scores, or several of them weighted together).
 
 Then grow it: open the config (its path is shown on the first-start page; usually
 `~/.config/atlas/atlas.toml`, `%APPDATA%\atlas\atlas.toml` on Windows), add goals,
@@ -62,6 +69,10 @@ atlas check           print what Atlas reads from your notes, and any config pro
 atlas serve           run only the server, for a browser or a phone
 atlas dump            print the full JSON snapshot
 ```
+
+**In a browser instead of a window:** `atlas serve` is the whole of Atlas; the desktop app is only a
+window around it. If you do not want to run an unsigned app, build the `atlas` command from source
+(below) and open `http://127.0.0.1:8790`.
 
 **On your phone:** add the computer's LAN or VPN address (Tailscale works well) to
 `[server] hosts`, run `atlas serve` (or the [user service](packaging/atlas.service)),
@@ -108,6 +119,18 @@ example/  a made-up vault and its config.
 The server rebuilds the snapshot when a note changes (and once a minute, for the date);
 the page waits on `/api/data?tag=…&wait=25`, so changes show up within a second.
 Idle, it uses no CPU to speak of; the server takes about 20 MB of memory.
+
+## How far to trust it
+
+The code was written by an AI, so judge it by what is checked. Every push runs the tests on Linux,
+macOS and Windows. They cover the note reader (tables, tasks, code blocks, comments, Windows line ends, dates in words
+and numbers), broken and misspelt configs, private folders, access from other devices, and that a
+tick changes one byte and nothing else. Known limits:
+
+- It reads the common part of markdown, not all of it: no HTML tables, no Dataview queries.
+- A changed note rebuilds the whole picture; what did not change comes from a cache. With 4,000
+  notes (19 MB) and 20 of them changing every second, that took about a tenth of one CPU core.
+- The connection is plain HTTP, and the installers are not signed.
 
 ## License
 

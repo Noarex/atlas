@@ -22,6 +22,7 @@ pub struct Shared {
     allowed_hosts: Vec<String>,
     /// Why the last config edit was not applied (the previous config stays in use).
     cfg_error: Mutex<Option<String>>,
+    history_saved: Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -59,6 +60,9 @@ impl Shared {
         if std::env::var_os("ATLAS_NOW").is_none()
             && let Some(date) = data["today"]["date"].as_str().map(String::from)
             && crate::history::put(&mut hist, &date, crate::history::record(&data))
+            // The whole file is written each time, so not on every keystroke or synced note:
+            // a skipped save is made up by a later rebuild (there is one every minute).
+            && self.may_save_history()
             && let Err(e) = crate::history::save(&hfile, &hist)
             && let Some(p) = data["problems"].as_array_mut()
         {
@@ -81,6 +85,15 @@ impl Shared {
             st.history = Arc::new(hist);
             self.changed.notify_all();
         }
+    }
+
+    fn may_save_history(&self) -> bool {
+        let mut last = self.history_saved.lock().unwrap();
+        let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+        if due {
+            *last = Some(Instant::now());
+        }
+        due
     }
 
     fn vault(&self) -> model::Vault {
@@ -234,18 +247,58 @@ fn cookie_of(key: &str) -> String {
 
 enum Access { Yes, SetCookie(String), No }
 
+/// Sent by this computer itself, not by another device or through a proxy.
+fn is_here(req: &Request) -> bool {
+    let passed_on = ["Forwarded", "X-Forwarded-For", "X-Real-IP", "Via"].iter().any(|h| head(req, h).is_some());
+    req.remote_addr().is_some_and(|a| a.ip().is_loopback()) && !passed_on
+}
+
+fn head(req: &Request, name: &str) -> Option<String> {
+    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string())
+}
+
+/// `POST /api/tick {path, line, seen, done}`: mark one task. Off unless the config allows it,
+/// and from another device only when a key guards the page.
+fn tick(shared: &Shared, req: &mut Request) -> Result<(), (u16, String)> {
+    let cfg = shared.cfg.read().unwrap().clone();
+    let no = |code: u16, why: &str| Err((code, why.to_string()));
+    if !model::editable(&cfg) {
+        return no(403, "read-only: ticking needs edit = true under [server]");
+    }
+    // Another website open in the same browser can send a form here, but not this header,
+    // and the browser names the site it comes from.
+    let host = head(req, "Host").unwrap_or_default();
+    let foreign = head(req, "Origin").is_some_and(|o| !o.eq_ignore_ascii_case(&format!("http://{host}")));
+    if foreign || head(req, "X-Atlas").as_deref() != Some("tick") {
+        return no(403, "not sent by the Atlas page");
+    }
+    if !is_here(req) && s(&cfg["server"], "key").is_none_or(str::is_empty) {
+        return no(403, "ticking from another device needs a key under [server]");
+    }
+    let mut body = String::new();
+    if std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 64 * 1024), &mut body).is_err() {
+        return no(400, "unreadable request");
+    }
+    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    let (Some(path), Some(line), Some(seen), Some(done)) = (v["path"].as_str(), v["line"].as_u64(), v["seen"].as_str(), v["done"].as_bool()) else {
+        return no(400, "incomplete request");
+    };
+    // one at a time: two quick ticks must not read and write over each other
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tick::set(&model::vault_of(&cfg), path, line as usize, seen, done)
+}
+
 /// With `[server] key` set, other devices need it once (`/?key=…`), then a cookie remembers.
 /// This computer needs none, unless the request was passed on by a proxy.
 fn access(shared: &Shared, req: &Request, q: &HashMap<String, String>) -> Access {
     let cfg = shared.cfg.read().unwrap();
     let Some(key) = s(&cfg["server"], "key").filter(|k| !k.is_empty()) else { return Access::Yes };
-    let head = |name: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string());
-    let passed_on = ["Forwarded", "X-Forwarded-For", "X-Real-IP", "Via"].iter().any(|h| head(h).is_some());
-    if req.remote_addr().is_some_and(|a| a.ip().is_loopback()) && !passed_on {
+    if is_here(req) {
         return Access::Yes;
     }
     let want = cookie_of(key);
-    if head("Cookie").is_some_and(|c| c.split(';').filter_map(|p| p.trim().strip_prefix("atlas_key=")).any(|v| same(v, &want))) {
+    if head(req, "Cookie").is_some_and(|c| c.split(';').filter_map(|p| p.trim().strip_prefix("atlas_key=")).any(|v| same(v, &want))) {
         return Access::Yes;
     }
     if q.get("key").is_some_and(|k| same(k, key)) { Access::SetCookie(want) } else { Access::No }
@@ -355,16 +408,17 @@ fn asset(name: &str) -> Option<(&'static str, Vec<u8>)> {
     Some((ctype, body.as_bytes().to_vec()))
 }
 
-fn handle(shared: &Shared, req: Request) {
+fn handle(shared: &Shared, mut req: Request) {
     // DNS-rebinding guard: only answer to the names we listen on
     let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_lowercase());
     if !host.as_deref().is_some_and(|h| shared.allowed_hosts.iter().any(|a| a == h)) {
         return send(req, 403, "text/plain", b"unknown host".to_vec(), &[]);
     }
-    if *req.method() != tiny_http::Method::Get {
+    let (path, q) = query(req.url());
+    let write = *req.method() == tiny_http::Method::Post && path == "/api/tick";
+    if !write && *req.method() != tiny_http::Method::Get {
         return send(req, 405, "text/plain", b"read-only".to_vec(), &[]);
     }
-    let (path, q) = query(req.url());
     match access(shared, &req, &q) {
         Access::Yes => {}
         // On to the page without the key in its address.
@@ -376,6 +430,12 @@ fn handle(shared: &Shared, req: Request) {
             std::thread::sleep(Duration::from_millis(500)); // guessing stays slow
             return send(req, 401, "text/plain; charset=utf-8", b"This Atlas asks for its key: open /?key=<the key from [server] in atlas.toml>".to_vec(), &[]);
         }
+    }
+    if write {
+        return match tick(shared, &mut req) {
+            Ok(()) => send_json(req, 200, &json!({ "ok": true })),
+            Err((code, why)) => send_json(req, code, &json!({ "error": why })),
+        };
     }
     match path.as_str() {
         "/api/ping" => send_json(req, 200, &json!({ "atlas": env!("CARGO_PKG_VERSION"), "config": config::config_id(&shared.cfg_path) })),
@@ -443,6 +503,7 @@ pub fn serve(cfg_path: &Path, cfg: Value, block: bool) -> Result<Vec<String>, St
         names: Mutex::new((None, HashMap::new())),
         allowed_hosts: allowed,
         cfg_error: Mutex::new(None),
+        history_saved: Mutex::new(None),
     });
     shared.rebuild();
     let listen = |addr: &str| -> Result<std::thread::JoinHandle<()>, String> {

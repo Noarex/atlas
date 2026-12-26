@@ -266,6 +266,8 @@ pub struct PlanItem {
     pub done: bool,
     pub dropped: bool,
     pub source: String,
+    /// for a task line in the day's note: its line (from 0) and the line as written
+    pub task: Option<(usize, String)>,
 }
 
 pub struct Ctx<'a> {
@@ -456,17 +458,26 @@ fn lookback(cfg: &Value) -> i64 {
     u(&cfg["daily"], "lookback_days", 21).min(MAX_DAYS) as i64
 }
 
+/// The daily notes of the log window that exist: date, path, text; oldest first.
+fn daily_notes(ctx: &Ctx) -> Vec<(NaiveDate, String, Rc<String>)> {
+    let daily = &ctx.cfg["daily"];
+    let Some(path) = s(daily, "path") else { return vec![] };
+    let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
+    (0..=lookback(ctx.cfg)).rev().filter_map(|back| {
+        let d = ctx.today - Duration::days(back);
+        let rel = path.replace("{date}", &d.format(fmt).to_string());
+        let text = ctx.vault.read(&rel)?;
+        Some((d, rel, text))
+    }).collect()
+}
+
 pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
     let daily = &ctx.cfg["daily"];
     let Some(path) = s(daily, "path") else { return vec![] };
     let Ok(rx) = ctx.re(s(daily, "entry").unwrap_or(DEFAULT_ENTRY)) else { return vec![] };
-    let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
     let mut out = vec![];
     let mut read = 0;
-    for back in (0..=lookback(ctx.cfg)).rev() {
-        let d = ctx.today - Duration::days(back);
-        let rel = path.replace("{date}", &d.format(fmt).to_string());
-        let Some(text) = ctx.vault.read(&rel) else { continue };
+    for (d, rel, text) in daily_notes(ctx) {
         read += 1;
         for line in text.lines() {
             if let Some(h) = match_start(&rx, line) {
@@ -535,12 +546,42 @@ pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
                         done,
                         dropped,
                         source: s(src, "file").unwrap_or("").to_string(),
+                        task: None,
                     });
                 }
             }
         }
     }
+    if ctx.cfg["daily"].get("tasks") != Some(&Value::Bool(false)) {
+        for (date, source, text) in daily_notes(ctx) {
+            if !text.contains('[') {
+                continue;
+            }
+            let lines: Vec<&str> = text.lines().collect();
+            for t in md::checklist(&text) {
+                let plain = md::plain(&t.text).replace("~~", "");
+                if !plain.is_empty() {
+                    out.push(PlanItem { date, text: plain, raw: t.text, done: t.done && !t.dropped, dropped: t.dropped,
+                                        source: source.clone(), task: Some((t.line, lines[t.line].to_string())) });
+                }
+            }
+        }
+    }
     out
+}
+
+/// A plan item as the page gets it; with editing on, task lines say where they can be ticked.
+fn plan_json(ctx: &Ctx, p: &PlanItem) -> Value {
+    let mut v = json!({ "text": p.text, "raw": p.raw, "done": p.done, "dropped": p.dropped, "source": p.source });
+    if let Some((line, seen)) = p.task.as_ref().filter(|_| editable(ctx.cfg)) {
+        v["line"] = json!(line);
+        v["seen"] = json!(seen);
+    }
+    v
+}
+
+pub fn editable(cfg: &Value) -> bool {
+    cfg["server"].get("edit") == Some(&Value::Bool(true))
 }
 
 // ------------------------------------------------------------------ metrics
@@ -1298,17 +1339,26 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
     let mut root: Option<String> = None;
     let mut by_cfg: HashMap<String, String> = HashMap::new();
     let mut problems = vec![];
+    // Several goals side by side: the notes folder itself is the top, without a percent of
+    // its own (an average over unrelated goals says nothing).
+    let tops = list(ctx.cfg, "node").into_iter().filter(|n| s(n, "title").is_some() && s(n, "parent").is_none()).count();
+    let shared = (tops > 1).then(|| {
+        let folder = ctx.vault.root.file_name().map(|f| f.to_string_lossy().into_owned());
+        let title = s(ctx.cfg, "title").map(String::from).or(folder).unwrap_or("Atlas".into());
+        tree.add(None, obj(json!({ "id": "all", "title": title })))
+    });
+    root.clone_from(&shared);
     for spec in list(ctx.cfg, "node") {
         let Some(title) = s(spec, "title") else {
             problems.push("a [[node]] without a title was skipped".into());
             continue;
         };
-        let parent = s(spec, "parent").and_then(|p| by_cfg.get(p)).cloned();
+        let parent = match s(spec, "parent") {
+            Some(p) => by_cfg.get(p).cloned(),
+            None => shared.clone(),
+        };
         if s(spec, "parent").is_some() && parent.is_none() {
             problems.push(format!("node {title:?}: parent {:?} not found (define parents first)", s(spec, "parent").unwrap()));
-        }
-        if s(spec, "parent").is_none() && root.is_some() {
-            problems.push(format!("node {title:?} has no parent, but the root is already defined: it is not shown"));
         }
         let id = tree.add(parent.as_deref(), obj(json!({
             "id": s(spec, "id"), "title": title, "note": s(spec, "note"), "summary": s(spec, "summary"),
@@ -1351,6 +1401,9 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
     }
     if let Some(r) = &root {
         rollup(&mut tree.nodes, r, false);
+        if shared.is_some() {
+            tree.nodes[r]["pct"] = Value::Null;
+        }
     }
     (tree.nodes, root, problems)
 }
@@ -1370,7 +1423,7 @@ fn day_view(ctx: &Ctx, day: NaiveDate) -> Value {
     json!({
         "date": iso(day), "label": ctx.locale.label(day),
         "plan": ctx.plan.iter().filter(|p| p.date == day)
-            .map(|p| json!({ "text": p.text, "raw": p.raw, "done": p.done, "dropped": p.dropped, "source": p.source }))
+            .map(|p| plan_json(ctx, p))
             .collect::<Vec<_>>(),
         "log": entries.iter().map(|e| json!({ "time": e.time, "text": e.text, "source": e.source })).collect::<Vec<_>>(),
         "checks": checks,
@@ -1494,10 +1547,10 @@ fn settings_problems(cfg: &Value, vault: &Vault) -> Vec<String> {
     let mut out = vec![];
     const KNOWN: &[(&str, &[&str])] = &[
         ("", &["title", "vault", "obsidian_vault", "private", "only", "server", "locale", "theme", "daily", "plan", "today", "road", "node"]),
-        ("server", &["port", "hosts", "key"]),
+        ("server", &["port", "hosts", "key", "edit"]),
         ("locale", &["months", "weekdays", "day_starts_at", "date_order"]),
         ("theme", &["name", "follow"]),
-        ("daily", &["path", "date_format", "entry", "lookback_days"]),
+        ("daily", &["path", "date_format", "entry", "lookback_days", "tasks"]),
     ];
     for (table, keys) in KNOWN {
         let at = if table.is_empty() { cfg } else { &cfg[*table] };
@@ -1550,7 +1603,7 @@ pub fn build_in(cfg: &Value, now: NaiveDateTime, vault: Vault) -> Value {
     problems.extend(bad_nodes);
     problems.extend(ctx.drift.take());
     json!({
-        "title": s(cfg, "title").unwrap_or("Atlas"),
+        "title": s(cfg, "title").unwrap_or("Atlas"), "edit": editable(cfg),
         "generated": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "today": build_today(&ctx, &nodes),
         "days": days,

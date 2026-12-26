@@ -233,8 +233,17 @@ pub struct CheckItem {
     /// given up: `- [-]`, or the whole text crossed out
     pub dropped: bool,
     pub text: String,
+    /// line in the text, from 0
+    pub line: usize,
     /// headings above the item
     pub path: Vec<String>,
+}
+
+/// Where the mark of a task line sits (in bytes), and the mark.
+pub fn mark_of(line: &str) -> Option<(usize, u8)> {
+    let rest = unquote(line).1;
+    let m = CHECK.captures(rest)?.get(1)?;
+    Some((line.len() - rest.len() + m.start(), rest.as_bytes()[m.start()]))
 }
 
 /// Every task (`- [ ]`, `1. [x]`, also inside quotes and callouts). `x` is done, `-` is
@@ -242,7 +251,7 @@ pub struct CheckItem {
 pub fn checklist(text: &str) -> Vec<CheckItem> {
     let mut items = vec![];
     let mut stack: Vec<(usize, String)> = vec![];
-    for line in &visible(text) {
+    for (at, line) in visible(text).iter().enumerate() {
         if line.starts_with('#')
             && let Some(h) = HEADING.captures(line)
         {
@@ -261,6 +270,7 @@ pub fn checklist(text: &str) -> Vec<CheckItem> {
                 done: matches!(&m[1], "x" | "X"),
                 dropped: &m[1] == "-" || struck(&m[2]),
                 text: m[2].trim().to_string(),
+                line: at,
                 path: stack.iter().map(|(_, t)| t.clone()).collect(),
             });
         }

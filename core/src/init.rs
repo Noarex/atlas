@@ -173,8 +173,9 @@ pub fn starter(vault: &Path) -> String {
     t += "# Dates on the road:\n";
     t += "# [[road.milestone]]\n# date = \"2027-06-30\"\n# label = \"Thesis handed in\"\n\n";
     t += "# ------------------------------------------------------------------ tree\n";
-    t += "# A first sketch: one node per top folder, and its percent is only ticked tasks (- [x])\n";
-    t += "# out of all tasks. For a real goal, point [node.metric] at what you measure: kind counter /\n";
+    t += "# A first sketch: one node per top folder, and it counts ticked tasks (- [x])\n";
+    t += "# out of all tasks. That is a count, not progress: a small task weighs as much as a big one,\n";
+    t += "# so no percent is shown (show_pct = false). For a real goal, point [node.metric] at what you measure: kind counter /\n";
     t += "# range / table / latest / countdown / composite.\n";
     t += "# `exclude` leaves out tasks in archives, templates and the like. Given-up tasks (- [-],\n";
     t += "# or crossed out) are never counted.\n\n";
@@ -205,7 +206,7 @@ pub fn starter(vault: &Path) -> String {
         used.push(id.clone());
         let g = f.replace('[', "[[]").replace('*', "[*]").replace('?', "[?]");
         t += &format!("\n[[node]]\nid = {}\nparent = \"root\"\ntitle = {}\nkeywords = [{}]\n", q(&id), q(&f), q(&f));
-        t += &format!("[node.metric]\nkind = \"checklist\"\nglob = {}\nexclude = '{aside}'\nunit = \"tasks\"\n", q(&format!("{g}/**/*.md")));
+        t += &format!("[node.metric]\nkind = \"checklist\"\nglob = {}\nexclude = '{aside}'\nunit = \"tasks\"\nshow_pct = false\n", q(&format!("{g}/**/*.md")));
         t += &format!("[node.children]\nkind = \"files\"\nglob = {}\n", q(&format!("{g}/*.md")));
     }
     t

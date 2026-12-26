@@ -10,6 +10,7 @@ pub mod model;
 pub mod server;
 pub mod spec;
 pub mod theme;
+pub mod tick;
 
 use serde_json::Value;
 

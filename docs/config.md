@@ -35,9 +35,10 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 |---|---|---|
 | `port` | `8790` | |
 | `hosts` | `["127.0.0.1"]` | addresses to listen on. Add a LAN or VPN address (Tailscale, say) to open Atlas on your phone. Requests for any other host name are refused. If an address is not up yet, Atlas retries every 30 s. A change needs a restart. |
+| `edit` | `false` | `true` lets the page tick tasks: `- [ ]` ↔ `- [x]` in the day's note on Home and in any open note. Atlas changes that one character in place, and refuses if the line is no longer the one you saw. From another device it also needs `key` |
 | `key` | | a password for other devices. Each one opens `http://<address>:8790/?key=<key>` once and is remembered by a cookie. This computer itself needs none |
 
-The server only answers GET and never writes to the notes folder. Without a `key`, anyone who can
+Without `edit = true` the server only answers GET and never writes to the notes folder. Without a `key`, anyone who can
 reach a listed address can read the notes; Atlas reports that for every address that is not this
 computer or a Tailscale one. It speaks plain HTTP, so the key can be seen on the network it travels
 over: use a VPN outside your home.
@@ -67,6 +68,7 @@ Dates are found in text as `2027-01-04`, `4 Jan`, `4 Jan 2027`, `Jan 4` or `Janu
 | `path` | | daily note path with `{date}`, e.g. `"Daily/{date}.md"` |
 | `date_format` | `%Y-%m-%d` | how `{date}` is written ([strftime](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)); `atlas init` converts Obsidian's format |
 | `lookback_days` | `21` | how many days of log to read |
+| `tasks` | `true` | show the tasks (`- [ ]`) of the day's note in that day's plan on Home; `false` leaves them out |
 | `entry` | see below | pattern for one log line, with `time` and `text` groups |
 
 The default `entry` reads list items that start with a time in parentheses:
@@ -128,7 +130,8 @@ group = "goal"
 
 ## `[[node]]`: the tree
 
-Nodes are listed parents first. The first node is the root.
+Nodes are listed parents first. One node without a `parent` is the root. With several, they stand side by
+side under the map's title, which then has no percent of its own.
 
 | key | meaning |
 |---|---|

@@ -88,14 +88,14 @@ fn activity_window_longer_than_the_days_read() {
 }
 
 #[test]
-fn counters_match_whole_names_and_a_second_root_is_reported() {
+fn counters_match_whole_names_and_a_lost_parent_is_reported() {
     let n = Notes::new("counters");
     let d = n.build(json!({ "today": { "counters": ["math", "Study Blocks"] }, "node": [
         { "id": "r", "title": "Root" },
         { "id": "applied-math", "title": "Applied", "parent": "r" },
         { "id": "math", "title": "Math", "parent": "r" },
         { "id": "Study Blocks", "title": "Blocks", "parent": "r" },
-        { "title": "Lost" },
+        { "title": "Lost", "parent": "nowhere" },
     ] }));
     let titles: Vec<&str> = d["today"]["counters"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["Math", "Blocks"]);
@@ -194,4 +194,57 @@ fn counts_follow_the_file_and_skip_given_up_tasks() {
     let d = n.build(json!({ "node": [{ "title": "X", "children": { "kind": "checklist", "file": "W/a.md" } }] }));
     let x = d["nodes"].as_object().unwrap();
     assert_eq!((x["x"]["pct"].clone(), x["x/b"]["done"].clone()), (json!(1.0), Value::Null));
+}
+
+#[test]
+fn a_tick_changes_one_byte_and_nothing_else() {
+    use atlas_core::tick::set;
+    let n = Notes::new("tick");
+    let text = "\u{feff}---\r\na: 1\r\n---\r\n# Ş\r\n> 1. [ ] çöp\r\n```\r\n- [ ] code\r\n```\r\n- [-] no\r\n- [x] yes\r\nend";
+    n.put("a.md", text).put("Secret/s.md", "- [ ] s\n");
+    let v = || n.vault(&["Secret"]);
+    let code = |r: Result<(), (u16, String)>| r.err().map_or(200, |e| e.0);
+    let read = || std::fs::read_to_string(n.0.join("a.md")).unwrap();
+    assert_eq!(code(set(&v(), "a.md", 4, "> 1. [ ] çöp", true)), 200);
+    assert_eq!(read(), text.replace("[ ] çöp", "[x] çöp"));
+    assert_eq!(code(set(&v(), "a.md", 4, "> 1. [ ] çöp", false)), 409, "the page showed an older line");
+    assert_eq!(code(set(&v(), "a.md", 4, "> 1. [x] çöp", false)), 200);
+    assert_eq!(read(), text);
+    assert_eq!(code(set(&v(), "a.md", 6, "- [ ] code", true)), 400);
+    assert_eq!(code(set(&v(), "a.md", 8, "- [-] no", true)), 409);
+    assert_eq!(code(set(&v(), "a.md", 3, "# Ş", true)), 400);
+    assert_eq!(code(set(&v(), "a.md", 99, "", true)), 409);
+    assert_eq!(code(set(&v(), "Secret/s.md", 0, "- [ ] s", true)), 404);
+    assert_eq!(code(set(&v(), "../a.md", 0, "", true)), 404);
+    assert_eq!(read(), text);
+}
+
+#[test]
+fn tasks_in_the_days_note_are_on_home() {
+    let n = Notes::new("daytasks");
+    n.put("D/2027-01-10.md", "# Day\n- [ ] Pay rent\n- [x] Call\n- [ ] \n- [-] Gym\n");
+    let mut cfg = json!({ "daily": { "path": "D/{date}.md" } });
+    let plan = n.build(cfg.clone())["today"]["plan"].clone();
+    assert_eq!(plan.as_array().unwrap().iter().map(|p| (p["text"].as_str().unwrap(), p["done"] == true)).collect::<Vec<_>>(),
+               [("Pay rent", false), ("Call", true), ("Gym", false)]);
+    assert_eq!(plan[0].get("line"), None, "read-only unless the config says otherwise");
+    cfg["server"] = json!({ "edit": true });
+    let p = n.build(cfg.clone())["today"]["plan"][0].clone();
+    assert_eq!((p["line"].clone(), p["seen"].clone()), (json!(1), json!("- [ ] Pay rent")));
+    cfg["daily"]["tasks"] = json!(false);
+    assert_eq!(n.build(cfg)["today"]["plan"], json!([]));
+}
+
+#[test]
+fn several_goals_stand_side_by_side() {
+    let n = Notes::new("roots");
+    n.put("a.md", "- [x] a\n- [ ] b\n");
+    let m = json!({ "kind": "checklist", "file": "a.md" });
+    let d = n.build(json!({ "title": "Mine", "node": [
+        { "title": "Work", "metric": m }, { "title": "Home" }, { "title": "Garden", "parent": "Home", "metric": m }] }));
+    assert_eq!(d["root"], "all");
+    let all = &d["nodes"]["all"];
+    assert_eq!((all["title"].clone(), all["children"].clone(), all["pct"].clone()), (json!("Mine"), json!(["all/work", "all/home"]), Value::Null));
+    assert_eq!(d["nodes"]["all/home"]["pct"], json!(0.5));
+    assert_eq!(problems(&d), "");
 }

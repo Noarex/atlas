@@ -1,7 +1,7 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
 import type { Data, DayView, History, Metric, Milestone, Node, Part, PlanEntry, Point, Today } from "./types";
-import { $, $$, DAYS, MONTHS, bar, color, dlabel, esc, inline, norm, parseISO, pct, rel } from "./util";
+import { tick, $, $$, DAYS, MONTHS, bar, color, dlabel, esc, inline, norm, parseISO, pct, rel } from "./util";
 
 type View = "home" | "tree" | "road" | "progress";
 type Tab = "overview" | "note";
@@ -239,9 +239,8 @@ function otherDay(date: string): string {
   const checks = d.checks.map(c => `<span class="check ${c.done ? "done" : ""}" title="${esc(c.text ?? "not logged that day")}">
       <span class="box">[${c.done ? "x" : " "}]</span> ${esc(c.name)}${c.time ? `<span class="t">${c.time}</span>` : ""}</span>`).join("");
   const item = (p: PlanEntry) => {
-    const box = p.done ? "x" : p.dropped ? "~" : " ";
     const tag = past && !p.done && !p.dropped ? '<span class="tag warn">not done</span>' : "";
-    return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""}"><span class="box">[${box}]</span><span class="txt clamp">${inline(p.raw || p.text).replace(/^\s*(✓|✅)\s*/, "")}</span>${tag}</li>`;
+    return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""}">${planBox(p)}<span class="txt clamp">${inline(p.raw || p.text).replace(/^\s*(✓|✅)\s*/, "")}</span>${tag}</li>`;
   };
   const done = d.plan.filter(p => p.done).length;
   const plan = d.plan.length ? `<ul class="plain plan">${d.plan.map(item).join("")}</ul>` : `<div class="nodata">no plan row for this day</div>`;
@@ -326,11 +325,33 @@ function planState(p: PlanEntry, t: Today): { cls: string; tag: string } {
   return { cls: "", tag: "" };
 }
 
+function planBox(p: PlanEntry): string {
+  if (D().edit && p.line != null && !p.dropped) return tick(p.source, p.line, p.seen ?? "", p.done);
+  return `<span class="box">[${p.done ? "x" : p.dropped ? "~" : " "}]</span>`;
+}
+
+/** Write one tick into the note; the page redraws when the note has changed. */
+async function sendTick(b: HTMLElement): Promise<void> {
+  if (b.hasAttribute("disabled")) return;
+  b.setAttribute("disabled", "");
+  const done = b.getAttribute("aria-pressed") !== "true";
+  let error = "";
+  try {
+    const r = await fetch("/api/tick", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Atlas": "tick" },
+      body: JSON.stringify({ path: b.dataset.path, line: +b.dataset.tick!, seen: b.dataset.seen, done }),
+    });
+    if (!r.ok) error = (await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`;
+  } catch { error = "no connection"; }
+  if (!error) { b.textContent = done ? "[x]" : "[ ]"; b.classList.toggle("ok", done); return; }
+  b.removeAttribute("disabled");
+  b.insertAdjacentHTML("afterend", ` <span class="tag warn">${esc(error)}</span>`);
+}
+
 function planItem(p: PlanEntry, t: Today): string {
-  const box = p.done ? "x" : p.dropped ? "~" : " ";
   const text = inline(p.raw || p.text).replace(/^\s*(✓|✅)\s*/, "");
   const st = planState(p, t);
-  return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""} ${st.cls}"><span class="box">[${box}]</span><span class="txt clamp">${text}</span>${st.tag}</li>`;
+  return `<li class="${p.done ? "done" : ""} ${p.dropped ? "dropped" : ""} ${st.cls}">${planBox(p)}<span class="txt clamp">${text}</span>${st.tag}</li>`;
 }
 
 function miniTree(): string {
@@ -546,7 +567,7 @@ async function afterTree(scrollSel: boolean, scroll: number[] | null = null): Pr
   const text = await fetchNote(path);
   const now = $("#note");
   if (!now || now.dataset.path !== path) return;
-  now.innerHTML = (S.notePath ? `<div class="muted">${esc(path)}</div>` : "") + renderMd(text);
+  now.innerHTML = (S.notePath ? `<div class="muted">${esc(path)}</div>` : "") + renderMd(text, D().edit ? path : "");
   const n = N(S.sel);
   const needle = norm(n.leaf ? n.title.slice(0, 40) : n.anchor ?? "");
   if (needle && !S.notePath) {
@@ -693,8 +714,9 @@ function pickHit(id: string | undefined): void {
 
 // ------------------------------------------------------------ events
 document.addEventListener("click", e => {
-  const t = (e.target as Element).closest<HTMLElement>("[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
+  const t = (e.target as Element).closest<HTMLElement>("[data-tick],[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
   if (!t || !S.data) return;
+  if (t.dataset.tick) { void sendTick(t); return; }
   if (t.dataset.day) { const k = +t.dataset.day; if (k) stepDay(k); else { S.day = ""; render(); } return; }
   if (t.dataset.range) { S.range = t.dataset.range as Range; return render(true); }
   if (t.matches("#hits li")) return pickHit(t.dataset.id);

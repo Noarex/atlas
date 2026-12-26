@@ -221,3 +221,9 @@ ul.parts li .k { flex: 1; }
 .hint { font-size: 11px; margin-bottom: 4px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
 .legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; }
+
+/* a task that can be ticked: a finger-sized target around a character-sized box */
+.tick { font: inherit; color: var(--muted); background: none; border: 0; padding: 8px 6px; margin: -8px 0 -8px -6px; cursor: pointer; white-space: pre; }
+.tick.ok { color: var(--green); }
+.tick:hover, .tick:focus-visible { color: var(--accent); }
+.tick[disabled] { cursor: default; opacity: .6; }

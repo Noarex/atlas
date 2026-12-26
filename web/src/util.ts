@@ -67,3 +67,8 @@ export function rel(days: number): string {
 export function norm(s: string): string {
   return s.toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i");
 }
+
+/** A box that ticks its task in the note (only drawn when the config allows editing). */
+export function tick(path: string, line: number, seen: string, done: boolean): string {
+  return `<button class="tick ${done ? "ok" : ""}" title="${done ? "open it again" : "tick it"} in ${esc(path)}" aria-pressed="${done}" data-tick="${line}" data-path="${esc(path)}" data-seen="${esc(seen)}">[${done ? "x" : " "}]</button>`;
+}

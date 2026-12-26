@@ -10,6 +10,11 @@
   network without one.
 - `only`: list the folders Atlas may read, everything else stays out. A `private` entry that
   does not exist is reported.
+- Tick tasks from the page, also on a phone: `[server] edit = true` (off by default). It changes one
+  character of that line, and refuses if the note changed since you saw it. From another device
+  it needs `key`.
+- Tasks in the day's note appear in that day's plan on Home (`[daily] tasks = false`: not).
+- Several goals can stand side by side: more than one node may have no `parent`.
 - Notes are read more carefully. Fixed: tables and headings in code blocks, and tasks in `~~~`
   blocks and comments, were counted; tables without outer pipes or inside quotes, and
   numbered or quoted tasks, were missed; `section = "Week"` could pick "Week 10"; "2 marathons"
@@ -17,8 +22,9 @@
 - Given-up tasks (`- [-]`, `~~struck~~`) no longer count as open.
 - `[locale] date_order` reads dates like `04/05/2027`; without it they are reported, not guessed.
 - The starter config leaves archives, templates and similar folders out of the task counts and
-  says that its percentages are a first sketch. `checklist` has `exclude`.
-- Saving a note in a large folder takes about half the work (4,000 notes: 126 → 56 ms).
+  shows plain counts instead of percentages. `checklist` has `exclude`.
+- Saving a note in a large folder takes about half the work (4,000 notes: 126 → 56 ms), and the
+  progress history is written at most every 30 seconds.
 
 ## 0.4.0
 
