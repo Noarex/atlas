@@ -1,6 +1,6 @@
 # Atlas
 
-An entirely vibe-coded read-only progress map for a folder of markdown notes (an Obsidian vault, say).
+A read-only progress map for a folder of markdown notes (an Obsidian vault, say).
 You keep writing notes the way you already do. Atlas reads them, live, and shows
 where you stand: your notes stay the only record of your data, and there is no account and no cloud.
 What you do keep is one config file that says where each number lives in your notes; when a note or
