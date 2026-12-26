@@ -40,14 +40,13 @@ impl Locale {
         let names = if english {
             r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?".to_string()
         } else {
-            let full = full_names(&months);
-            months.iter().enumerate().map(|(i, m)| {
-                let short = fancy_regex::escape(m.trim_end_matches('.'));
-                match full.iter().map(|l| format!(r"{}\w*", l[i])).collect::<Vec<_>>().join("|") {
-                    f if f.is_empty() => format!(r"{short}\w*"),
-                    f => format!(r"{f}|{short}(?!\w)"),
-                }
-            }).collect::<Vec<_>>().join("|")
+            // One ending for all names together: written after each of the 24, it made these
+            // two patterns the slowest part of a first build.
+            let short = months.iter().map(|m| fancy_regex::escape(m.trim_end_matches('.'))).collect::<Vec<_>>().join("|");
+            match full_names(&months).concat().join("|") {
+                f if f.is_empty() => format!(r"(?:{short})\w*"),
+                f => format!(r"(?:{f})\w*|(?:{short})(?!\w)"),
+            }
         };
         let end = if english { r"\b" } else { "" };
         let nth = if english { "(?:st|nd|rd|th)?" } else { r"\.?" }; // "4. März"

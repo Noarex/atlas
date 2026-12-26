@@ -2,10 +2,12 @@
 //! config. Every reader is defensive: a missing file, section or pattern
 //! gives `null`, which the interface shows as "no data" (never 0).
 
+mod kept;
 mod metrics;
 mod tree;
 mod vault;
 
+pub use kept::{Line, Log, Text};
 use metrics::iso;
 pub use metrics::{fmt, metric};
 pub use tree::{build_tree, leaf_keyword, slug};
@@ -35,7 +37,7 @@ type Obj = Map<String, Value>;
 type TaskCount = (SystemTime, u64, (usize, usize));
 
 /// Modified time, length and text of a note that was read.
-type KeptText = (SystemTime, u64, Rc<String>);
+type KeptText = (SystemTime, u64, Rc<Text>);
 
 thread_local! {
     /// Compiled patterns survive between rebuilds (the server rebuilds on one thread).
@@ -49,12 +51,18 @@ thread_local! {
 }
 
 // ------------------------------------------------------------------ context
-#[derive(Debug, Clone)]
-pub struct Entry {
+/// A daily note of the log window that exists.
+pub struct Daily {
     pub date: NaiveDate,
-    pub time: String,
-    pub text: String,
     pub source: String,
+    pub text: Rc<Text>,
+}
+
+/// The log of one day.
+pub struct Day {
+    pub date: NaiveDate,
+    pub source: String,
+    pub log: Rc<Log>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,8 +84,9 @@ pub struct Ctx<'a> {
     pub vault: Vault,
     pub locale: Rc<Locale>,
     pub today: NaiveDate,
-    pub entries: Vec<Entry>,
-    pub plan: Vec<PlanItem>,
+    /// oldest first
+    pub days: Vec<Day>,
+    pub plan: Vec<Rc<PlanItem>>,
     /// Where the config and the notes no longer fit together, shown in the interface.
     pub drift: RefCell<Vec<String>>,
     /// How often a source was missing so far. A node that raises it has lost its source.
@@ -116,20 +125,26 @@ impl Ctx<'_> {
         }
     }
 
-    fn body(&self, spec: &Value) -> Option<String> {
+    /// Every log line, oldest first.
+    fn entries(&self) -> impl Iterator<Item = (&Day, &Line)> {
+        self.days.iter().flat_map(|d| d.log.lines.iter().map(move |l| (d, l)))
+    }
+
+    fn body(&self, spec: &Value) -> Option<Rc<Text>> {
         let Some(file) = s(spec, "file") else {
             self.miss(spec, format!("{} has no `file`: nothing to read", s(spec, "kind").unwrap_or("an entry")));
             return None;
         };
-        let Some(text) = self.vault.read(file) else {
+        let Some(text) = self.vault.text(file) else {
             self.miss(spec, format!("{file}: no such note (moved, renamed, or private)"));
             return None;
         };
-        let body = md::section(&text, s(spec, "section"));
+        let Some(title) = s(spec, "section").filter(|t| !t.is_empty()) else { return Some(text) };
+        let body = self.kept(&text, "section", title, || md::section(&text, Some(title)).map(|t| Text::new(Rc::new(t))));
         if body.is_none() {
             self.miss(spec, format!("{file}: no heading that starts with {:?}", s(spec, "section").unwrap_or("")));
         }
-        body
+        body.as_ref().clone()
     }
 
     /// The table a spec points at, out of `body`.
@@ -158,12 +173,12 @@ impl Ctx<'_> {
     fn tasks(&self, rel: &str) -> (usize, usize) {
         let stamp = self.vault.stamp(rel);
         if let Some(st) = &stamp
-            && let Some(hit) = TASKS.with(|c| c.borrow().get(&st.0).filter(|(t, l, _)| (*t, *l) == (st.1, st.2)).map(|h| h.2))
+            && let Some(hit) = TASKS.with(|c| c.borrow().get(&st.0).filter(|(t, l, _)| (Some(*t), *l) == (st.1, st.2)).map(|h| h.2))
         {
             return hit;
         }
         let n = self.vault.read_fresh(rel).map_or((0, 0), |t| count_tasks(&t));
-        if let Some((path, time, len)) = stamp {
+        if let Some((path, Some(time), len)) = stamp {
             TASKS.with(|c| c.borrow_mut().insert(path, (time, len, n)));
         }
         n
@@ -265,16 +280,16 @@ fn lookback(cfg: &Value) -> i64 {
     u(&cfg["daily"], "lookback_days", 21).min(MAX_DAYS) as i64
 }
 
-/// The daily notes of the log window that exist: date, path, text; oldest first.
-fn daily_notes(ctx: &Ctx) -> Vec<(NaiveDate, String, Rc<String>)> {
+/// The daily notes of the log window that exist, oldest first.
+fn daily_notes(ctx: &Ctx) -> Vec<Daily> {
     let daily = &ctx.cfg["daily"];
     let Some(path) = s(daily, "path") else { return vec![] };
     let fmt = s(daily, "date_format").filter(|f| valid_strftime(f)).unwrap_or("%Y-%m-%d");
     (0..=lookback(ctx.cfg)).rev().filter_map(|back| {
-        let d = ctx.today - Duration::days(back);
-        let rel = path.replace("{date}", &d.format(fmt).to_string());
-        let text = ctx.vault.read(&rel)?;
-        Some((d, rel, text))
+        let date = ctx.today - Duration::days(back);
+        let source = path.replace("{date}", &date.format(fmt).to_string());
+        let text = ctx.vault.text(&source)?;
+        Some(Daily { date, source, text })
     }).collect()
 }
 
@@ -283,38 +298,42 @@ fn bare_link(line: &str) -> bool {
     item.strip_prefix("[[").and_then(|r| r.strip_suffix("]]")).is_some_and(|r| !r.contains("]]"))
 }
 
-pub fn read_entries(ctx: &Ctx) -> Vec<Entry> {
+/// The log lines of one daily note. `own`: the `entry` pattern is from the config.
+fn log_of(text: &str, rx: &Regex, own: bool) -> Log {
+    let mut lines = vec![];
+    for line in md::visible(md::frontmatter(text).1) {
+        // A task is part of the plan, and a bare link is a list of notes, not a log.
+        if !own && (md::mark_of(&line).is_some() || bare_link(&line)) {
+            continue;
+        }
+        if let Some(h) = match_start(rx, &line) {
+            let time = h.get("time").unwrap_or("");
+            lines.push(Line {
+                time: if time.is_empty() { String::new() } else { format!("{time:0>5}") },
+                text: md::plain(h.get("text").unwrap_or("")),
+            });
+        }
+    }
+    Log::new(lines)
+}
+
+fn read_log(ctx: &Ctx, notes: &[Daily]) -> Vec<Day> {
     let daily = &ctx.cfg["daily"];
     let Some(path) = s(daily, "path") else { return vec![] };
     let own = s(daily, "entry");
     let Ok(rx) = ctx.re(own.unwrap_or(DEFAULT_ENTRY)) else { return vec![] };
-    let mut out = vec![];
-    let mut read = 0;
-    for (d, rel, text) in daily_notes(ctx) {
-        read += 1;
-        for line in md::visible(md::frontmatter(&text).1) {
-            // A task is part of the plan, and a bare link is a list of notes, not a log.
-            if own.is_none() && (md::mark_of(&line).is_some() || bare_link(&line)) {
-                continue;
-            }
-            if let Some(h) = match_start(&rx, &line) {
-                let time = h.get("time").unwrap_or("");
-                out.push(Entry {
-                    date: d,
-                    time: if time.is_empty() { String::new() } else { format!("{time:0>5}") },
-                    text: md::plain(h.get("text").unwrap_or("")),
-                    source: rel.clone(),
-                });
-            }
-        }
-    }
-    if read == 0 {
+    let days: Vec<Day> = notes.iter().map(|n| Day {
+        date: n.date,
+        source: n.source.clone(),
+        log: ctx.kept(&n.text, "log", &format!("{own:?}"), || log_of(&n.text, &rx, own.is_some())),
+    }).collect();
+    if days.is_empty() {
         ctx.miss(daily, format!("[daily]: no note found at {path:?} for the last {} days", lookback(ctx.cfg)));
-    } else if out.is_empty() {
+    } else if days.iter().all(|d| d.log.lines.is_empty()) {
         let why = if own.is_some() { "no line matches the `entry` pattern" } else { "none has a list item (\"- went for a run\")" };
-        ctx.miss(daily, format!("[daily]: {read} daily notes found, but {why}: the log stays empty"));
+        ctx.miss(daily, format!("[daily]: {} daily notes found, but {why}: the log stays empty", days.len()));
     }
-    out
+    days
 }
 
 /// chrono panics while formatting a bad pattern, so check it first.
@@ -346,52 +365,58 @@ pub fn classify(raw: &str) -> (bool, bool) {
     (done, dropped)
 }
 
-pub fn read_plan(ctx: &Ctx) -> Vec<PlanItem> {
+/// The plan items in the tables of one `[[plan]]` entry; `tick`: with their place in the note.
+fn plan_table(ctx: &Ctx, src: &Value, tick: bool) -> Vec<Rc<PlanItem>> {
     let mut out = vec![];
-    for src in list(ctx.cfg, "plan") {
-        let Some(body) = ctx.body(src) else { continue };
-        let (dcol, vcol) = (u(src, "date_col", 0), u(src, "value_col", 1));
-        let sep = s(src, "split").unwrap_or(DEFAULT_SPLIT);
-        // where the rows are in the note, for the page to tick their items
-        let note = s(src, "file").filter(|_| editable(ctx.cfg) && src.get("tick") != Some(&Value::Bool(false))).and_then(|f| ctx.vault.read(f));
-        let start = note.as_ref().and_then(|t| md::section_at(t, s(src, "section"))).map_or(0, |(_, at)| at);
-        let lines: Vec<&str> = note.as_ref().map(|t| t.lines().collect()).unwrap_or_default();
-        for table in md::tables_at(&body) {
-            for (at, row) in table.iter().skip(1) {
-                if row.len() <= dcol.max(vcol) {
-                    continue;
-                }
-                let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
-                for raw in split_items(&row[vcol], sep) {
-                    let (done, dropped) = classify(&raw);
-                    let line = lines.get(start + at).filter(|l| crate::tick::spot(l, &raw, sep).is_some() && crate::tick::flip(&raw, !done).is_some());
-                    out.push(PlanItem {
-                        date: d,
-                        text: md::plain(&raw).replace("~~", ""),
-                        raw,
-                        done,
-                        dropped,
-                        source: s(src, "file").unwrap_or("").to_string(),
-                        task: line.map(|l| (start + at, l.to_string())),
-                        in_row: true,
-                    });
-                }
+    let Some(body) = ctx.body(src) else { return out };
+    let (dcol, vcol) = (u(src, "date_col", 0), u(src, "value_col", 1));
+    let sep = s(src, "split").unwrap_or(DEFAULT_SPLIT);
+    // where the rows are in the note, for the page to tick their items
+    let note = s(src, "file").filter(|_| tick).and_then(|f| ctx.vault.read(f));
+    let start = note.as_ref().and_then(|t| md::section_at(t, s(src, "section"))).map_or(0, |(_, at)| at);
+    let lines: Vec<&str> = note.as_ref().map(|t| t.lines().collect()).unwrap_or_default();
+    for table in md::tables_at(&body) {
+        for (at, row) in table.iter().skip(1) {
+            if row.len() <= dcol.max(vcol) {
+                continue;
+            }
+            let Some(date) = ctx.cell_date(src, &row[dcol]) else { continue };
+            for raw in split_items(&row[vcol], sep) {
+                let (done, dropped) = classify(&raw);
+                let line = lines.get(start + at).filter(|l| crate::tick::spot(l, &raw, sep).is_some() && crate::tick::flip(&raw, !done).is_some());
+                let task = line.map(|l| (start + at, l.to_string()));
+                let source = s(src, "file").unwrap_or("").to_string();
+                out.push(Rc::new(PlanItem { date, text: md::plain(&raw).replace("~~", ""), raw, done, dropped, source, task, in_row: true }));
             }
         }
     }
+    out
+}
+
+/// The tasks in the note of one day.
+fn plan_tasks(n: &Daily) -> Vec<Rc<PlanItem>> {
+    if !n.text.contains('[') {
+        return vec![];
+    }
+    let lines: Vec<&str> = n.text.lines().collect();
+    md::checklist(&n.text).into_iter().filter_map(|t| {
+        let text = md::plain(&t.text).replace("~~", "");
+        (!text.is_empty()).then(|| Rc::new(PlanItem {
+            date: n.date, text, raw: t.text, done: t.done && !t.dropped, dropped: t.dropped,
+            source: n.source.clone(), task: Some((t.line, lines[t.line].to_string())), in_row: false,
+        }))
+    }).collect()
+}
+
+fn read_plan(ctx: &Ctx, notes: &[Daily]) -> Vec<Rc<PlanItem>> {
+    let mut out = vec![];
+    for src in list(ctx.cfg, "plan") {
+        let tick = editable(ctx.cfg) && src.get("tick") != Some(&Value::Bool(false));
+        out.extend(ctx.kept_for("plan", src, if tick { "tick" } else { "" }, || plan_table(ctx, src, tick)).iter().cloned());
+    }
     if ctx.cfg["daily"].get("tasks") != Some(&Value::Bool(false)) {
-        for (date, source, text) in daily_notes(ctx) {
-            if !text.contains('[') {
-                continue;
-            }
-            let lines: Vec<&str> = text.lines().collect();
-            for t in md::checklist(&text) {
-                let plain = md::plain(&t.text).replace("~~", "");
-                if !plain.is_empty() {
-                    out.push(PlanItem { date, text: plain, raw: t.text, done: t.done && !t.dropped, dropped: t.dropped,
-                                        source: source.clone(), task: Some((t.line, lines[t.line].to_string())), in_row: false });
-                }
-            }
+        for n in notes {
+            out.extend(ctx.kept(&n.text, "tasks", &format!("{} {}", n.date, n.source), || plan_tasks(n)).iter().cloned());
         }
     }
     out
@@ -417,24 +442,21 @@ pub fn editable(cfg: &Value) -> bool {
 
 // ------------------------------------------------------------------ today / road
 /// Plan, log and daily checks of one day (the home view can step through days).
-fn day_view(ctx: &Ctx, day: NaiveDate) -> Value {
-    let entries: Vec<&Entry> = ctx.entries.iter().filter(|e| e.date == day).collect();
+fn day_view(ctx: &Ctx, date: NaiveDate) -> Value {
+    let day = ctx.days.iter().find(|d| d.date == date);
     let mut checks = vec![];
     for c in list(&ctx.cfg["today"], "checks") {
-        let hit = s(c, "pattern")
-            .and_then(|p| ctx.re(p).ok())
-            .and_then(|rx| entries.iter().rev().find(|e| rx.is_match(&e.text).unwrap_or(false)).copied());
+        let hit = day.zip(s(c, "pattern"))
+            .and_then(|(day, p)| Some(&day.log.lines[day.log.find(p, &*ctx.re(p).ok()?).last()?.0]));
         checks.push(json!({ "name": s(c, "name").unwrap_or("?"), "done": hit.is_some(),
-                            "time": hit.map(|e| e.time.clone()), "text": hit.map(|e| e.text.clone()) }));
+                            "time": hit.map(|l| &l.time), "text": hit.map(|l| &l.text) }));
     }
-    json!({
-        "date": iso(day), "label": ctx.locale.label(day),
-        "plan": ctx.plan.iter().filter(|p| p.date == day)
-            .map(|p| plan_json(ctx, p))
-            .collect::<Vec<_>>(),
-        "log": entries.iter().map(|e| json!({ "time": e.time, "text": e.text, "source": e.source })).collect::<Vec<_>>(),
-        "checks": checks,
-    })
+    // The lists are put in as they are: `json!` would copy them.
+    let mut v = json!({ "date": iso(date), "label": ctx.locale.label(date), "plan": null, "log": null, "checks": null });
+    v["plan"] = ctx.plan.iter().filter(|p| p.date == date).map(|p| plan_json(ctx, p)).collect();
+    v["log"] = day.into_iter().flat_map(|d| d.log.lines.iter().map(|l| json!({ "time": l.time, "text": l.text, "source": d.source }))).collect();
+    v["checks"] = Value::Array(checks);
+    v
 }
 
 /// Every day with something on it, from the start of the log window to `days_ahead`
@@ -444,7 +466,7 @@ pub fn build_days(ctx: &Ctx) -> Vec<Value> {
     let ahead = u(&ctx.cfg["today"], "days_ahead", 21).min(MAX_DAYS) as i64;
     let (lo, hi) = (ctx.today - Duration::days(back), ctx.today + Duration::days(ahead));
     let mut set: BTreeSet<NaiveDate> = BTreeSet::from([ctx.today]);
-    set.extend(ctx.entries.iter().map(|e| e.date));
+    set.extend(ctx.days.iter().filter(|d| !d.log.lines.is_empty()).map(|d| d.date));
     set.extend(ctx.plan.iter().map(|p| p.date));
     set.into_iter().filter(|d| *d >= lo && *d <= hi).map(|d| day_view(ctx, d)).collect()
 }
@@ -460,7 +482,7 @@ pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
         }
     }
     let yesterday = ctx.today - Duration::days(1);
-    let open = |p: &&PlanItem| !p.done && !p.dropped;
+    let open = |p: &&Rc<PlanItem>| !p.done && !p.dropped;
     json!({
         "date": iso(ctx.today), "label": ctx.locale.label(ctx.today),
         "day_starts_at": n(&ctx.cfg["locale"], "day_starts_at").unwrap_or(5.0) as i64,
@@ -474,6 +496,38 @@ pub fn build_today(ctx: &Ctx, nodes: &Obj) -> Value {
     })
 }
 
+/// The dated rows of one `[[road.source]]`, each with the key that finds doubles.
+fn road_table(ctx: &Ctx, src: &Value) -> Vec<(String, NaiveDate, Value)> {
+    let mut out = vec![];
+    let Some(body) = ctx.body(src) else { return out };
+    let (dcol, lcol) = (u(src, "date_col", 0), u(src, "label_col", 1));
+    let filt = s(src, "filter").and_then(|f| ctx.re(&format!("(?i){f}")).ok());
+    let cut = ctx.re(s(src, "label_split").unwrap_or(r"\s+\(|\s+—\s+")).ok();
+    for table in md::tables(&body) {
+        for row in table.iter().skip(1) {
+            if row.len() <= dcol.max(lcol) {
+                continue;
+            }
+            let label = md::plain(&row[lcol]);
+            let date_text = md::plain(&row[dcol]);
+            if let Some(f) = &filt
+                && !f.is_match(&format!("{label} {date_text}")).unwrap_or(false) {
+                    continue;
+                }
+            let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
+            let head = match cut.as_ref().and_then(|c| c.find(&label).ok().flatten()) {
+                Some(m) => &label[..m.start()],
+                None => &label[..],
+            };
+            let head: String = head.trim().chars().take(80).collect();
+            let label = format!("{}{head}", s(src, "prefix").unwrap_or(""));
+            out.push((format!("{d}|{}", label.to_lowercase()), d,
+                      json!({ "label": label, "note": s(src, "file"), "group": s(src, "group").unwrap_or("") })));
+        }
+    }
+    out
+}
+
 pub fn build_road(ctx: &Ctx) -> Vec<Value> {
     let rcfg = &ctx.cfg["road"];
     let mut out: Vec<(String, NaiveDate, Value)> = vec![];
@@ -482,31 +536,8 @@ pub fn build_road(ctx: &Ctx) -> Vec<Value> {
         None => out.push((key, d, v)),
     };
     for src in list(rcfg, "source") {
-        let Some(body) = ctx.body(src) else { continue };
-        let (dcol, lcol) = (u(src, "date_col", 0), u(src, "label_col", 1));
-        let filt = s(src, "filter").and_then(|f| ctx.re(&format!("(?i){f}")).ok());
-        let cut = ctx.re(s(src, "label_split").unwrap_or(r"\s+\(|\s+—\s+")).ok();
-        for table in md::tables(&body) {
-            for row in table.iter().skip(1) {
-                if row.len() <= dcol.max(lcol) {
-                    continue;
-                }
-                let label = md::plain(&row[lcol]);
-                let date_text = md::plain(&row[dcol]);
-                if let Some(f) = &filt
-                    && !f.is_match(&format!("{label} {date_text}")).unwrap_or(false) {
-                        continue;
-                    }
-                let Some(d) = ctx.cell_date(src, &row[dcol]) else { continue };
-                let head = match cut.as_ref().and_then(|c| c.find(&label).ok().flatten()) {
-                    Some(m) => &label[..m.start()],
-                    None => &label[..],
-                };
-                let head: String = head.trim().chars().take(80).collect();
-                let label = format!("{}{head}", s(src, "prefix").unwrap_or(""));
-                put(format!("{d}|{}", label.to_lowercase()), d,
-                    json!({ "label": label, "note": s(src, "file"), "group": s(src, "group").unwrap_or("") }));
-            }
+        for (key, d, v) in ctx.kept_for("road", src, "", || road_table(ctx, src)).iter() {
+            put(key.clone(), *d, v.clone());
         }
     }
     for m in list(rcfg, "milestone") {
@@ -522,7 +553,7 @@ pub fn build_road(ctx: &Ctx) -> Vec<Value> {
     out.sort_by_key(|(_, d, _)| *d);
     out.into_iter()
         .map(|(_, d, mut v)| {
-            v["date"] = json!(d.format("%Y-%m-%d").to_string());
+            v["date"] = json!(iso(d));
             v["days"] = json!((d - ctx.today).num_days());
             v
         })
@@ -663,24 +694,28 @@ pub fn build_in(cfg: &Value, now: NaiveDateTime, vault: Vault) -> Value {
     let today = logical_today(now, n(loc, "day_starts_at").unwrap_or(5.0) as i64);
     let vault_name = vault.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut problems = settings_problems(cfg, &vault);
-    let mut ctx = Ctx { cfg, vault, locale, today, entries: vec![], plan: vec![], drift: RefCell::default(), lost: Cell::new(0) };
-    ctx.entries = read_entries(&ctx);
-    ctx.plan = read_plan(&ctx);
+    let mut ctx = Ctx { cfg, vault, locale, today, days: vec![], plan: vec![], drift: RefCell::default(), lost: Cell::new(0) };
+    let notes = daily_notes(&ctx);
+    ctx.days = read_log(&ctx, &notes);
+    ctx.plan = read_plan(&ctx, &notes);
     let (nodes, root, bad_nodes) = build_tree(&ctx);
     let days = build_days(&ctx);
     let road = build_road(&ctx);
     problems.extend(bad_nodes);
     problems.extend(ctx.drift.take());
-    json!({
+    let mut v = json!({
         "title": s(cfg, "title").unwrap_or("Atlas"), "edit": editable(cfg),
         "generated": now.format("%Y-%m-%dT%H:%M:%S").to_string(),
         "today": build_today(&ctx, &nodes),
-        "days": days,
-        "road": road,
-        "nodes": nodes, "root": root,
+        "days": null, "road": null, "nodes": null, "root": root,
         "vault_name": s(cfg, "obsidian_vault").map(String::from).unwrap_or(vault_name),
         "problems": problems,
-    })
+    });
+    // The large parts are put in as they are: `json!` would copy them.
+    v["days"] = Value::Array(days);
+    v["road"] = Value::Array(road);
+    v["nodes"] = Value::Object(nodes);
+    v
 }
 
 #[cfg(test)]

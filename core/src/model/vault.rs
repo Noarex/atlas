@@ -11,7 +11,7 @@ pub struct Vault {
     public: Vec<String>,
     /// `only`: when not empty, nothing outside these folders and notes is read.
     only: Vec<String>,
-    cache: RefCell<HashMap<String, Option<Rc<String>>>>,
+    cache: RefCell<HashMap<String, Option<Rc<Text>>>>,
     /// Where the notes found by `walk` really are: no need to resolve and check them again.
     found: RefCell<HashMap<String, PathBuf>>,
     /// Set when the notes are read as they were at a past git commit (`atlas backfill`).
@@ -132,28 +132,41 @@ impl Vault {
         self.allowed(&r.to_string_lossy()).then_some(p)
     }
 
-    /// Full path, change time and size of a note on disk (None at a past commit).
-    pub(super) fn stamp(&self, rel: &str) -> Option<(PathBuf, SystemTime, u64)> {
+    /// Full path, change time (where the system knows it) and size of a note on disk; None if
+    /// there is no such note, or at a past commit.
+    pub(super) fn stamp(&self, rel: &str) -> Option<(PathBuf, Option<SystemTime>, u64)> {
         if self.git.is_some() {
             return None;
         }
+        // Most days of the log window may have no note: ask for the file before resolving its path.
         let known = self.found.borrow().get(rel).cloned();
+        let m = match &known {
+            Some(p) => p.metadata().ok()?,
+            None => self.root.join(rel).metadata().ok()?,
+        };
         let p = known.or_else(|| self.path(rel))?;
-        let m = p.metadata().ok()?;
-        Some((p, m.modified().ok()?, m.len()))
+        Some((p, m.modified().ok(), m.len()))
     }
 
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
+        self.text(rel).map(|t| t.text.clone())
+    }
+
+    /// A note with what was already made from it: the same one until the file changes.
+    pub(super) fn text(&self, rel: &str) -> Option<Rc<Text>> {
         if let Some(hit) = self.cache.borrow().get(rel) {
             return hit.clone();
         }
         // The time is taken before reading: a write in between is noticed at the next build.
         let stamp = self.stamp(rel);
         let kept = stamp.as_ref().and_then(|(p, at, len)| {
-            TEXTS.with(|c| c.borrow().get(p).filter(|k| (k.0, k.1) == (*at, *len)).map(|k| k.2.clone()))
+            TEXTS.with(|c| c.borrow().get(p).filter(|k| (Some(k.0), k.1) == (*at, *len)).map(|k| k.2.clone()))
         });
-        let text = kept.or_else(|| self.read_fresh(rel));
-        if let (Some((p, at, len)), Some(text)) = (stamp, &text) {
+        let text = match kept {
+            None if stamp.is_some() || self.git.is_some() => self.read_fresh(rel).map(Text::new),
+            kept => kept,
+        };
+        if let (Some((p, Some(at), len)), Some(text)) = (stamp, &text) {
             TEXTS.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.len() > 5000 {

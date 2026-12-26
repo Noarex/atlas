@@ -37,18 +37,13 @@ pub(super) type MetricOut = Result<Option<Value>, String>;
 pub fn metric(ctx: &Ctx, spec: Option<&Value>) -> Value {
     let Some(spec) = spec.filter(|v| v.is_object()) else { return Value::Null };
     let kind = s(spec, "kind").unwrap_or("");
-    let out = match kind {
-        "counter" => m_counter(ctx, spec),
-        "checklist" => m_checklist(ctx, spec),
-        "range" => m_range(ctx, spec),
-        "table" => m_table(ctx, spec),
-        "latest" => m_latest(ctx, spec),
-        "countdown" => m_countdown(ctx, spec),
-        "activity" => m_activity(ctx, spec),
-        "marks" => m_marks(ctx, spec),
-        "logged" => m_logged(ctx, spec),
-        "composite" => m_composite(ctx, spec),
-        _ => return json!({ "error": format!("unknown metric kind: {kind}") }),
+    // Read from one note and nothing else: kept until that note changes.
+    let one_note = matches!(kind, "counter" | "range" | "table" | "countdown" | "activity" | "marks")
+        || kind == "checklist" && s(spec, "glob").is_none();
+    let out = if one_note {
+        ctx.kept_for("metric", spec, "", || measure(ctx, spec, kind)).as_ref().clone()
+    } else {
+        measure(ctx, spec, kind)
     };
     match out {
         Ok(Some(mut v)) => {
@@ -68,8 +63,26 @@ pub fn metric(ctx: &Ctx, spec: Option<&Value>) -> Value {
             v
         }
         Ok(None) => Value::Null,
-        Err(e) => json!({ "error": format!("{kind}: {e}") }),
+        Err(e) => json!({ "error": e }),
     }
+}
+
+/// The number itself, without its `context` line.
+fn measure(ctx: &Ctx, spec: &Value, kind: &str) -> MetricOut {
+    match kind {
+        "counter" => m_counter(ctx, spec),
+        "checklist" => m_checklist(ctx, spec),
+        "range" => m_range(ctx, spec),
+        "table" => m_table(ctx, spec),
+        "latest" => m_latest(ctx, spec),
+        "countdown" => m_countdown(ctx, spec),
+        "activity" => m_activity(ctx, spec),
+        "marks" => m_marks(ctx, spec),
+        "logged" => m_logged(ctx, spec),
+        "composite" => m_composite(ctx, spec),
+        _ => return Err(format!("unknown metric kind: {kind}")),
+    }
+    .map_err(|e| format!("{kind}: {e}"))
 }
 
 /// First hit with the largest key (ties keep the earliest, like Python's max).
@@ -203,12 +216,12 @@ pub(super) fn m_range(ctx: &Ctx, spec: &Value) -> MetricOut {
     let left = value.zip(target).map(|(v, t)| (v - t).abs());
     let series: Vec<Value> = hits.iter()
         .filter_map(|h| Some((ctx.locale.first(h.get("date")?, ctx.today)?, h.num("value")?)))
-        .map(|(d, v)| json!({ "x": d.format("%Y-%m-%d").to_string(), "y": v }))
+        .map(|(d, v)| json!({ "x": iso(d), "y": v }))
         .collect();
     let text = format!("{} {unit} → {} {unit}", fmt(value), fmt(target)).replace("  ", " ");
     let mut context = left.map(|l| format!("{} {unit} to go", fmt(Some(l)))).unwrap_or_default();
     if let Some(w) = when {
-        context += &format!(" · measured {}", w.format("%Y-%m-%d"));
+        context += &format!(" · measured {}", iso(w));
     }
     Ok(Some(json!({
         "value": value, "target": target, "start": start, "pct": pct(value, target, start),
@@ -235,7 +248,7 @@ pub(super) fn m_table(ctx: &Ctx, spec: &Value) -> MetricOut {
         let Some(v) = v else { continue };
         let d = row.get(dcol).and_then(|c| ctx.cell_date(spec, c));
         series.push(json!({
-            "x": d.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+            "x": d.map(iso).unwrap_or_default(),
             "y": v,
             "label": row.get(1).map(|c| md::plain(c)).unwrap_or_default(),
         }));
@@ -276,8 +289,9 @@ pub(super) fn m_table(ctx: &Ctx, spec: &Value) -> MetricOut {
 pub(super) fn m_latest(ctx: &Ctx, spec: &Value) -> MetricOut {
     let rx = ctx.re(s(spec, "pattern").ok_or("missing pattern")?)?;
     let strip = s(spec, "strip").map(|p| ctx.re(p)).transpose()?;
-    for e in ctx.entries.iter().rev() {
-        if let Some(h) = search(&rx, &e.text) {
+    let pattern = s(spec, "pattern").unwrap_or("");
+    for day in ctx.days.iter().rev() {
+        if let Some((at, h)) = day.log.find(pattern, &rx).last() {
             let mut value = h.get("value").map(String::from).unwrap_or(h.whole.clone());
             if let Some(st) = &strip {
                 value = st.replace_all(&value, "").into_owned();
@@ -286,7 +300,7 @@ pub(super) fn m_latest(ctx: &Ctx, spec: &Value) -> MetricOut {
                 "value": null, "pct": null,
                 "text": value.trim_matches(|c| c == ' ' || c == '.' || c == '·'),
                 "label": s(spec, "label").unwrap_or(""),
-                "context": format!("{} {}", e.date.format("%Y-%m-%d"), e.time),
+                "context": format!("{} {}", iso(day.date), day.log.lines[*at].time),
             })));
         }
     }
@@ -294,7 +308,7 @@ pub(super) fn m_latest(ctx: &Ctx, spec: &Value) -> MetricOut {
 }
 
 pub(super) fn iso(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
+    d.to_string() // chrono writes a plain date like this; a format string takes ten times as long
 }
 
 /// On how many of the last `days` days something happened: a log entry matching `pattern`,
@@ -319,7 +333,8 @@ pub(super) fn m_activity(ctx: &Ctx, spec: &Value) -> MetricOut {
         }
     } else {
         let rx = rx.ok_or("missing pattern (or file)")?;
-        seen.extend(ctx.entries.iter().filter(|e| rx.is_match(&e.text).unwrap_or(false)).map(|e| e.date));
+        let pattern = s(spec, "pattern").unwrap_or("");
+        seen.extend(ctx.days.iter().filter(|d| !d.log.find(pattern, &rx).is_empty()).map(|d| d.date));
     }
     seen.retain(|d| *d <= ctx.today);
     let active: Vec<NaiveDate> = seen.iter().copied().filter(|d| *d >= from).collect();
@@ -376,16 +391,18 @@ pub(super) fn m_marks(ctx: &Ctx, spec: &Value) -> MetricOut {
 /// latest value, a dated series, and with a `name` group one series per name plus the
 /// total gained per day (`from` group: the value before, for "18 → 21").
 pub(super) fn m_logged(ctx: &Ctx, spec: &Value) -> MetricOut {
-    let rx = ctx.re(s(spec, "pattern").ok_or("missing pattern")?)?;
+    let pattern = s(spec, "pattern").ok_or("missing pattern")?;
+    let rx = ctx.re(pattern)?;
+    let named = has_group(&rx, "name");
+    let found: Vec<_> = ctx.days.iter().map(|d| (d.date, d.log.find(pattern, &rx))).collect();
     let mut per: BTreeMap<String, BTreeMap<NaiveDate, (f64, Option<f64>)>> = BTreeMap::new();
-    for e in &ctx.entries {
-        let Some(h) = search(&rx, &e.text) else { continue };
+    for (date, h) in found.iter().flat_map(|(date, hits)| hits.iter().map(move |(_, h)| (*date, h))) {
         let Some(v) = h.num("value") else { continue };
         let name = h.get("name").map(|x| x.trim().to_string()).unwrap_or_default();
-        if rx.capture_names().any(|c| c == Some("name")) && name.is_empty() {
+        if named && name.is_empty() {
             continue; // "minimum (p. 16)" without the book: can't tell which series it belongs to
         }
-        let slot = per.entry(name).or_default().entry(e.date).or_insert((v, h.num("from")));
+        let slot = per.entry(name).or_default().entry(date).or_insert((v, h.num("from")));
         if v > slot.0 {
             slot.0 = v;
         }
@@ -429,17 +446,18 @@ pub(super) fn m_composite(ctx: &Ctx, spec: &Value) -> MetricOut {
     let mut parts = vec![];
     let (mut sum, mut wsum) = (0.0, 0.0);
     for p in list(spec, "part") {
-        let m = metric(ctx, Some(p));
+        let mut m = metric(ctx, Some(p));
         let w = n(p, "weight").filter(|w| *w >= 0.0).unwrap_or(1.0);
         let name = s(p, "name").or(m["label"].as_str()).unwrap_or("").to_string();
         if let Some(v) = m["pct"].as_f64() {
             sum += w * v;
             wsum += w;
         }
-        parts.push(json!({
-            "name": name, "weight": w, "pct": m["pct"], "text": m["text"], "context": m["context"],
-            "series": m["series"], "totals": m["totals"], "target": m["target"], "error": m["error"],
-        }));
+        let mut part = json!({ "name": name, "weight": w });
+        for k in ["pct", "text", "context", "series", "totals", "target", "error"] {
+            part[k] = m.get_mut(k).map(Value::take).unwrap_or_default();
+        }
+        parts.push(part);
     }
     if parts.is_empty() {
         return Err("no [[...part]] given".into());
@@ -454,13 +472,14 @@ pub(super) fn m_composite(ctx: &Ctx, spec: &Value) -> MetricOut {
         None => format!("{} no data", p["name"].as_str().unwrap_or("")).trim().to_string(),
     };
     let head = parts.iter().find(|p| p["text"].is_string()).and_then(|p| p["text"].as_str()).unwrap_or("").to_string();
-    Ok(Some(json!({
+    let mut out = json!({
         "value": total.map(|t| (t * 1000.0).round() / 10.0), "target": 100, "pct": total,
         "text": if head.is_empty() { total.map(|t| format!("{}%", whole(t))).unwrap_or_default() } else { head },
         "label": s(spec, "label").unwrap_or(""),
         "context": parts.iter().skip(1).map(short).collect::<Vec<_>>().join(" · "),
-        "parts": parts,
-    })))
+    });
+    out["parts"] = Value::Array(parts);
+    Ok(Some(out))
 }
 
 /// Days until a date given in the config, or found in a note (`file` +
@@ -484,6 +503,6 @@ pub(super) fn m_countdown(ctx: &Ctx, spec: &Value) -> MetricOut {
         d => format!("{} days ago", -d),
     };
     Ok(Some(json!({ "value": days, "pct": null, "label": s(spec, "label").unwrap_or(""),
-                    "text": text, "context": d.format("%Y-%m-%d").to_string() })))
+                    "text": text, "context": iso(d) })))
 }
 

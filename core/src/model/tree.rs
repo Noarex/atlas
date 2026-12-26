@@ -4,9 +4,8 @@
 use super::*;
 
 thread_local! {
-    /// Keywords that some text came close to, compiled on first use.
-    static KEYS: RefCell<HashMap<(String, bool), Rc<Key>>> = RefCell::new(HashMap::new());
-    static KEY_SET: RefCell<Option<(Vec<String>, Rc<regex::RegexSet>)>> = const { RefCell::new(None) };
+    /// The keywords of all nodes, compiled once and kept until one of them changes.
+    static KEYWORDS: RefCell<Option<Rc<Keywords>>> = const { RefCell::new(None) };
 }
 
 pub fn slug(text: &str) -> String {
@@ -49,15 +48,23 @@ pub(super) fn title_words(title: &str) -> Vec<&str> {
 /// Steps whose keyword is the same although their titles differ use the whole title, or a
 /// log line about one would show up under all of them.
 pub(super) fn part_shared_keywords(nodes: &mut Obj) {
-    let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
+    /// a keyword's first title, and whether a different one came after it
+    type Titles<'a> = (&'a str, bool);
     let leaf_key = |n: &Value| (n["leaf"] == true).then(|| n["keywords"][0].as_str().map(str::to_lowercase)).flatten();
+    let mut seen: HashMap<String, Titles> = HashMap::new();
     for n in nodes.values() {
         if let Some(k) = leaf_key(n) {
-            seen.entry(k).or_default().insert(n["title"].as_str().unwrap_or("").to_lowercase());
+            let title = n["title"].as_str().unwrap_or("");
+            let (first, several) = seen.entry(k).or_insert((title, false));
+            *several = *several || *first != title && first.to_lowercase() != title.to_lowercase();
         }
     }
+    let shared: HashSet<String> = seen.into_iter().filter(|(_, (_, several))| *several).map(|(k, _)| k).collect();
+    if shared.is_empty() {
+        return;
+    }
     for n in nodes.values_mut() {
-        if leaf_key(n).is_some_and(|k| seen[&k].len() > 1) {
+        if leaf_key(n).is_some_and(|k| shared.contains(&k)) {
             n["keywords"] = json!([title_words(n["title"].as_str().unwrap_or("")).join(" ")]);
         }
     }
@@ -67,29 +74,40 @@ pub(super) struct Tree {
     nodes: Obj,
 }
 
+/// A node before it has its place in the tree.
+struct Seed {
+    slug: String,
+    node: Obj,
+    /// the seed it hangs from (None: the node whose children these are)
+    under: Option<usize>,
+}
+
+impl Seed {
+    fn new(node: Value) -> Seed {
+        let node = obj(node);
+        let named = |k: &str| node.get(k).and_then(Value::as_str);
+        let slug = slug(named("id").filter(|s| !s.is_empty()).or_else(|| named("title")).unwrap_or(""));
+        let mut full = Obj::new();
+        for key in ["children", "keywords", "happened", "next"] {
+            full.insert(key.into(), json!([]));
+        }
+        full.extend(node);
+        Seed { slug, node: full, under: None }
+    }
+}
+
 impl Tree {
-    fn add(&mut self, parent: Option<&str>, node: Obj) -> String {
-        let key = node
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| node.get("title").and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string();
+    fn add(&mut self, parent: Option<&str>, seed: &Seed) -> String {
         let base = match parent {
-            Some(p) => format!("{p}/{}", slug(&key)),
-            None => slug(&key),
+            Some(p) => format!("{p}/{}", seed.slug),
+            None => seed.slug.clone(),
         };
         let (mut nid, mut k) = (base.clone(), 2);
         while self.nodes.contains_key(&nid) {
             nid = format!("{base}-{k}");
             k += 1;
         }
-        let mut full = Obj::new();
-        for key in ["children", "keywords", "happened", "next"] {
-            full.insert(key.into(), json!([]));
-        }
-        full.extend(node);
+        let mut full = seed.node.clone();
         full.insert("id".into(), json!(nid));
         full.insert("parent".into(), json!(parent));
         self.nodes.insert(nid.clone(), Value::Object(full));
@@ -127,15 +145,31 @@ pub(super) fn short_title(text: &str, max: Option<usize>) -> String {
     }
 }
 
-pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Result<(), String> {
+fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut Tree) -> Result<(), String> {
+    let title = tree.get(parent)["title"].as_str().unwrap_or("").to_string();
+    let seeds = if s(spec, "kind") == Some("files") {
+        Rc::new(children(ctx, spec, &title)) // depends on the folder, not on one note
+    } else {
+        ctx.kept_for("children", spec, &title, || children(ctx, spec, &title))
+    };
+    let mut ids: Vec<String> = vec![];
+    for seed in seeds.as_ref().as_ref().map_err(String::clone)? {
+        let id = tree.add(Some(seed.under.map_or(parent, |i| &ids[i])), seed);
+        ids.push(id);
+    }
+    Ok(())
+}
+
+/// The nodes that one `children` entry gives to the node called `parent_title`.
+fn children(ctx: &Ctx, spec: &Value, parent_title: &str) -> Result<Vec<Seed>, String> {
     let file = s(spec, "file");
+    let mut out: Vec<Seed> = vec![];
     match s(spec, "kind").unwrap_or("") {
         "checklist" => {
-            let Some(body) = ctx.body(spec) else { return Ok(()) };
-            let parent_title = tree.get(parent)["title"].as_str().unwrap_or("").to_string();
+            let Some(body) = ctx.body(spec) else { return Ok(out) };
             let mut groups: Vec<(String, Vec<md::CheckItem>)> = vec![];
             for item in md::checklist(&body) {
-                let key = item.path.last().cloned().unwrap_or(parent_title.clone());
+                let key = item.path.last().cloned().unwrap_or_else(|| parent_title.to_string());
                 match groups.iter_mut().find(|(k, _)| *k == key) {
                     Some(g) => g.1.push(item),
                     None => groups.push((key, vec![item])),
@@ -148,22 +182,26 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
             for (heading, items) in groups {
                 let done = items.iter().filter(|i| i.done && !i.dropped).count();
                 let total = items.iter().filter(|i| !i.dropped).count();
-                let g = if flat { parent.to_string() } else { tree.add(Some(parent), obj(json!({
+                let mut under = None;
+                if !flat {
+                    under = Some(out.len());
+                    out.push(Seed::new(json!({
                     "title": PAREN.replace(&heading, "").to_string(), "note": file, "anchor": heading,
                     "metric": { "value": done, "target": total, "pct": (total > 0).then_some(done as f64 / total as f64),
                                 "text": format!("{done}/{total}") },
-                }))) };
+                    })));
+                }
                 for item in items {
                     let title = short_title(&item.text, n(spec, "title_max").map(|v| v as usize));
-                    tree.add(Some(&g), obj(json!({
+                    out.push(Seed { under, ..Seed::new(json!({
                         "title": title, "leaf": true, "done": (!item.dropped).then_some(item.done), "note": file,
                         "keywords": [leaf_keyword(&title)],
-                    })));
+                    })) });
                 }
             }
         }
         "list" => {
-            let Some(body) = ctx.body(spec) else { return Ok(()) };
+            let Some(body) = ctx.body(spec) else { return Ok(out) };
             let rx = ctx.re(s(spec, "pattern").ok_or("missing pattern")?)?;
             let smax = n(spec, "stage_max").filter(|v| *v != 0.0).unwrap_or(1.0);
             let done_rx = s(spec, "done").map(|p| ctx.re(p)).transpose()?;
@@ -187,7 +225,7 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
                 } else {
                     String::new()
                 };
-                tree.add(Some(parent), obj(json!({
+                out.push(Seed::new(json!({
                     "title": title, "leaf": true, "note": file, "anchor": s(spec, "section"),
                     "metric": { "value": stage, "target": smax, "pct": p, "text": text },
                     "details": parts[1..], "next": next, "keywords": [leaf_keyword(&title)],
@@ -208,19 +246,19 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
                 } else {
                     json!([])
                 };
-                tree.add(Some(parent), obj(json!({ "title": title, "leaf": true, "note": rel, "date": date, "keywords": kw })));
+                out.push(Seed::new(json!({ "title": title, "leaf": true, "note": rel, "date": date, "keywords": kw })));
             }
         }
         "table" => {
-            let Some(body) = ctx.body(spec) else { return Ok(()) };
-            let Some(table) = ctx.table(spec, &body) else { return Ok(()) };
+            let Some(body) = ctx.body(spec) else { return Ok(out) };
+            let Some(table) = ctx.table(spec, &body) else { return Ok(out) };
             let (tcol, dcol) = (u(spec, "title_col", 1), u(spec, "detail_col", 2));
             for row in table.iter().skip(1) {
                 if row.len() <= tcol {
                     continue;
                 }
                 let details: Vec<String> = row.get(dcol).map(|c| vec![md::plain(c)]).unwrap_or_default();
-                tree.add(Some(parent), obj(json!({
+                out.push(Seed::new(json!({
                     "title": md::plain(&row[tcol]), "leaf": true, "note": file,
                     "anchor": s(spec, "section"), "date": md::plain(&row[0]), "details": details,
                 })));
@@ -228,7 +266,7 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
         }
         other => return Err(format!("unknown children kind: {other}")),
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Percent and size bottom-up. A `calm` node (a hobby, say) and everything under it is
@@ -236,18 +274,15 @@ pub(super) fn build_children(ctx: &Ctx, spec: &Value, parent: &str, tree: &mut T
 /// leaves out parts without data says so in `measured`: [parts with data, all parts].
 pub(super) fn rollup(nodes: &mut Obj, id: &str, calm_in: bool) -> (Option<f64>, u64) {
     let calm = calm_in || nodes[id].get("calm").and_then(Value::as_bool).unwrap_or(false);
-    let kids: Vec<String> = nodes[id]["children"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
+    let kids = nodes[id]["children"].take(); // back in its place below
     let (mut known, mut size) = (vec![], 1u64);
     let (mut with, mut all) = (0, 0);
-    for k in kids {
-        let own_calm = nodes[&k].get("calm").and_then(Value::as_bool).unwrap_or(false);
-        let (p, sz) = rollup(nodes, &k, calm);
+    for k in kids.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let own_calm = nodes[k].get("calm").and_then(Value::as_bool).unwrap_or(false);
+        let (p, sz) = rollup(nodes, k, calm);
         if calm || !own_calm {
             known.extend(p);
-            if nodes[&k]["leaf"] != true {
+            if nodes[k]["leaf"] != true {
                 all += 1;
                 with += p.is_some() as u32;
             }
@@ -255,6 +290,7 @@ pub(super) fn rollup(nodes: &mut Obj, id: &str, calm_in: bool) -> (Option<f64>, 
         size += sz;
     }
     let node = nodes[id].as_object_mut().unwrap();
+    node.insert("children".into(), kids);
     node.insert("calm".into(), json!(calm));
     let mut own = node.get("metric").and_then(|m| m.get("pct")).and_then(Value::as_f64);
     if own.is_none() && node.get("leaf") == Some(&Value::Bool(true)) {
@@ -282,14 +318,8 @@ pub(super) fn loose(k: &str, leaf: bool) -> String {
     k.split(' ').map(regex::escape).collect::<Vec<_>>().join(r#"[\s:(),·'"/*_.;!?…–—-]+"#)
 }
 
-/// The node's keywords as one pattern (None: nothing long enough).
-pub(super) fn key_pattern(node: &Value) -> Option<String> {
-    let keys: Vec<String> = keywords(node).map(|k| loose(k, node["leaf"] == true)).collect();
-    (!keys.is_empty()).then(|| keys.join("|"))
-}
-
 /// A keyword and where it may stand: at the start of a word ("art" is not in "started").
-pub(super) struct Key { rx: regex::Regex, first: char, last: char, whole: bool }
+struct Key { rx: regex::Regex, first: char, last: char, whole: bool }
 
 impl Key {
     /// In a step's own title, endings are fine on longer words ("report" finds "reports"), not
@@ -325,61 +355,104 @@ impl Key {
     }
 }
 
-pub(super) fn key(k: &str, leaf: bool) -> Rc<Key> {
-    KEYS.with(|c| c.borrow_mut().entry((k.to_string(), leaf)).or_insert_with(|| Rc::new(Key::new(k, leaf))).clone())
+/// What a node is looked for by: whether it is a step (their keywords are matched more
+/// strictly), and its keywords.
+type KeyList<'a> = (bool, Vec<&'a str>);
+
+fn key_list(node: &Value) -> Option<KeyList<'_>> {
+    let keys: Vec<&str> = keywords(node).collect();
+    (!keys.is_empty()).then(|| (node["leaf"] == true, keys))
 }
 
-/// Which nodes' keywords may appear in each log line and plan item: one pass over the text
-/// for all nodes together, with the compiled set kept until a keyword changes.
-pub(super) struct KeyHits { index: HashMap<String, usize>, entries: Vec<regex::SetMatches>, plan: Vec<regex::SetMatches> }
+/// The keywords of all nodes together, and which of them each text was found to hold.
+struct Keywords {
+    lists: Vec<(bool, Vec<String>)>,
+    set: regex::RegexSet,
+    /// compiled when some text comes close to one of the list
+    keys: Vec<std::cell::OnceCell<Vec<Key>>>,
+    seen: RefCell<HashMap<String, Rc<[usize]>>>,
+}
 
-pub(super) fn key_hits(ctx: &Ctx, nodes: &Obj) -> KeyHits {
-    let pats: Vec<String> = nodes.values().filter_map(key_pattern).collect::<BTreeSet<_>>().into_iter().collect();
-    let set = KEY_SET.with(|c| {
+impl Keywords {
+    fn new(lists: &BTreeSet<KeyList>) -> Keywords {
+        let any = lists.iter().map(|(leaf, keys)| keys.iter().map(|k| loose(k, *leaf)).collect::<Vec<_>>().join("|"));
+        Keywords {
+            set: regex::RegexSetBuilder::new(any).case_insensitive(true).size_limit(1 << 28).dfa_size_limit(1 << 25).build().expect("escaped keywords"),
+            lists: lists.iter().map(|(leaf, keys)| (*leaf, keys.iter().map(|k| k.to_string()).collect())).collect(),
+            keys: lists.iter().map(|_| Default::default()).collect(),
+            seen: RefCell::default(),
+        }
+    }
+
+    fn are(&self, lists: &BTreeSet<KeyList>) -> bool {
+        self.lists.len() == lists.len() && self.lists.iter().zip(lists).all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+    }
+
+    /// The lists that `text` holds a keyword of: one pass for all of them, then a closer look.
+    fn found_in(&self, text: &str) -> Rc<[usize]> {
+        let mut seen = self.seen.borrow_mut();
+        if let Some(hit) = seen.get(text) {
+            return hit.clone();
+        }
+        if seen.len() >= 20_000 {
+            seen.clear(); // lines that were edited or are out of the log window by now
+        }
+        let hit: Rc<[usize]> = self.set.matches(text).into_iter().filter(|i| {
+            let (leaf, list) = &self.lists[*i];
+            self.keys[*i].get_or_init(|| list.iter().map(|k| Key::new(k, *leaf)).collect()).iter().any(|k| k.is_in(text))
+        }).collect();
+        seen.insert(text.to_string(), hit.clone());
+        hit
+    }
+}
+
+/// The log lines and the open plan items from today on that belong to each list of keywords.
+struct Mentions<'a> {
+    all: Rc<Keywords>,
+    log: Vec<Vec<(&'a Day, &'a Line)>>,
+    plan: Vec<Vec<&'a PlanItem>>,
+}
+
+fn mentions<'a>(ctx: &'a Ctx, nodes: &Obj) -> Mentions<'a> {
+    let lists: BTreeSet<KeyList> = nodes.values().filter_map(key_list).collect();
+    let all = KEYWORDS.with(|c| {
         let mut c = c.borrow_mut();
-        if c.as_ref().is_none_or(|(p, _)| *p != pats) {
-            let set = regex::RegexSetBuilder::new(&pats).case_insensitive(true).size_limit(1 << 28).dfa_size_limit(1 << 25).build().expect("escaped keywords");
-            *c = Some((pats.clone(), Rc::new(set)));
-            KEYS.with(|c| c.borrow_mut().clear());
+        match &*c {
+            Some(k) if k.are(&lists) => k.clone(),
+            _ => c.insert(Rc::new(Keywords::new(&lists))).clone(),
         }
-        c.as_ref().unwrap().1.clone()
     });
-    KeyHits {
-        index: pats.into_iter().enumerate().map(|(i, p)| (p, i)).collect(),
-        entries: ctx.entries.iter().map(|e| set.matches(&e.text)).collect(),
-        plan: ctx.plan.iter().map(|p| set.matches(&p.text)).collect(),
+    let mut m = Mentions { all: all.clone(), log: vec![vec![]; lists.len()], plan: vec![vec![]; lists.len()] };
+    for (day, line) in ctx.entries() {
+        for i in all.found_in(&line.text).iter() {
+            m.log[*i].push((day, line));
+        }
     }
+    for p in ctx.plan.iter().filter(|p| p.date >= ctx.today && !p.done && !p.dropped) {
+        for i in all.found_in(&p.text).iter() {
+            m.plan[*i].push(p);
+        }
+    }
+    m
 }
 
-pub(super) fn attach_log(ctx: &Ctx, hits: &KeyHits, node: &mut Obj) {
-    let own = Value::Object(node.clone());
-    let Some(&k) = key_pattern(&own).and_then(|p| hits.index.get(&p)) else { return };
-    let leaf = own["leaf"] == true;
-    let keys: std::cell::LazyCell<Vec<Rc<Key>>, _> = std::cell::LazyCell::new(|| keywords(&own).map(|k| key(k, leaf)).collect());
-    let fits = |m: &regex::SetMatches, text: &str| m.matched(k) && keys.iter().any(|k| k.is_in(text));
-    let limit = if leaf { 12 } else { 40 };
-    let hap: Vec<&Entry> = ctx.entries.iter().zip(&hits.entries).filter(|(e, m)| fits(m, &e.text)).map(|(e, _)| e).collect();
-    let from = hap.len().saturating_sub(limit);
-    node.insert(
-        "happened".into(),
-        hap[from..]
-            .iter()
-            .rev()
-            .map(|e| json!({ "date": e.date.format("%Y-%m-%d").to_string(), "time": e.time, "text": e.text, "source": e.source }))
-            .collect(),
-    );
+fn attach_log(m: &Mentions, node: &mut Value) {
+    let Some((leaf, keys)) = key_list(node) else { return };
+    // the lists are in the order of the set they came from
+    let place = m.all.lists.binary_search_by(|(l, k)| l.cmp(&leaf).then_with(|| k.iter().map(String::as_str).cmp(keys.iter().copied())));
+    let Ok(at) = place else { return };
+    let log = &m.log[at];
+    let from = log.len().saturating_sub(if leaf { 12 } else { 40 });
+    node["happened"] = log[from..].iter().rev()
+        .map(|(day, l)| json!({ "date": iso(day.date), "time": l.time, "text": l.text, "source": day.source }))
+        .collect();
     let mut seen = HashSet::new();
-    let mut next: Vec<Value> = node.get("next").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut extra = 0;
-    for (p, _) in ctx.plan.iter().zip(&hits.plan).filter(|(p, m)| p.date >= ctx.today && !p.done && !p.dropped && fits(m, &p.text)) {
-        if extra >= 8 || !seen.insert((p.date, p.text.clone())) {
-            continue;
-        }
-        extra += 1;
-        next.push(json!({ "date": p.date.format("%Y-%m-%d").to_string(), "text": p.text, "source": p.source }));
+    let planned = m.plan[at].iter().filter(|p| seen.insert((p.date, p.text.as_str()))).take(8)
+        .map(|p| json!({ "date": iso(p.date), "text": p.text, "source": p.source }));
+    if let Some(next) = node["next"].as_array_mut() {
+        next.extend(planned);
+        next.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
     }
-    next.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
-    node.insert("next".into(), Value::Array(next));
 }
 
 pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
@@ -393,7 +466,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
     let shared = (tops > 1).then(|| {
         let folder = ctx.vault.root.file_name().map(|f| f.to_string_lossy().into_owned());
         let title = s(ctx.cfg, "title").map(String::from).or(folder).unwrap_or("Atlas".into());
-        tree.add(None, obj(json!({ "id": "all", "title": title })))
+        tree.add(None, &Seed::new(json!({ "id": "all", "title": title })))
     });
     root.clone_from(&shared);
     for spec in list(ctx.cfg, "node") {
@@ -408,7 +481,7 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         if s(spec, "parent").is_some() && parent.is_none() {
             problems.push(format!("node {title:?}: parent {:?} not found (define parents first)", s(spec, "parent").unwrap()));
         }
-        let id = tree.add(parent.as_deref(), obj(json!({
+        let id = tree.add(parent.as_deref(), &Seed::new(json!({
             "id": s(spec, "id"), "title": title, "note": s(spec, "note"), "summary": s(spec, "summary"),
             "keywords": spec.get("keywords").cloned().unwrap_or(json!([])), "icon": s(spec, "icon"),
             "calm": spec.get("calm").and_then(Value::as_bool).unwrap_or(false),
@@ -440,18 +513,14 @@ pub fn build_tree(ctx: &Ctx) -> (Obj, Option<String>, Vec<String>) {
         }
     }
     part_shared_keywords(&mut tree.nodes);
-    let ids: Vec<String> = tree.nodes.keys().cloned().collect();
-    let hits = key_hits(ctx, &tree.nodes);
-    for id in &ids {
-        let node = tree.nodes[id].as_object_mut().unwrap();
-        let leaf = node.get("leaf") == Some(&Value::Bool(true));
-        let has_summary = node.get("summary").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-        if !has_summary && !leaf
-            && let Some(text) = node.get("note").and_then(Value::as_str).and_then(|n| ctx.vault.read(n)) {
-                let (_, body) = md::frontmatter(&text);
-                node.insert("summary".into(), json!(md::first_paragraph(body, 400)));
+    let mentions = mentions(ctx, &tree.nodes);
+    for node in tree.nodes.values_mut() {
+        if node["leaf"] != true && !s(node, "summary").is_some_and(|s| !s.is_empty())
+            && let Some(text) = s(node, "note").and_then(|n| ctx.vault.text(n)) {
+                let summary = ctx.kept(&text, "summary", "", || md::first_paragraph(md::frontmatter(&text).1, 400));
+                node["summary"] = json!(*summary);
             }
-        attach_log(ctx, &hits, node);
+        attach_log(&mentions, node);
     }
     if let Some(r) = &root {
         rollup(&mut tree.nodes, r, false);
