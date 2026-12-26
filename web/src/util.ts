@@ -37,7 +37,7 @@ export function color(p: number | null | undefined, calm = false): string {
 
 export function bar(p: number | null | undefined, w = 10, calm = false): string {
   if (p == null) return `<span class="bar"><span class="e">${"·".repeat(w)}</span></span>`;
-  const f = Math.round(p * w);
+  const f = Math.round(Math.min(1, Math.max(0, p)) * w);
   return `<span class="bar" style="--c:${color(p, calm)}"><span class="f">${"█".repeat(f)}</span><span class="e">${"░".repeat(w - f)}</span></span>`;
 }
 
