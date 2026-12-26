@@ -108,7 +108,8 @@ A markdown table whose first column is a date and second column the items of tha
 | `split` | `" · "` | separator between items in one cell |
 | `tick` | `true` | with `[server] edit`, items can be ticked on the page: Atlas puts `✓ ` in front of the item, and takes it away again. `false` for a table that another program writes |
 
-An item starting with `✓`, `✅` or `[x]` is done; a ~~struck~~ item is dropped.
+An item with a `✓` or `✅`, or starting with `[x]`, is done; a ~~struck~~ item is dropped, also with its reason in brackets after it. A tick
+inside a bracket is about a detail (`night bus (ticket ✓)`) and leaves the item open, unless the bracket starts with it.
 Today's items go to Home, the next three days below them, and items matching a node's
 `keywords` appear under that node as "next". If you move old rows to an archive note, add
 that note as a second `[[plan]]` so past days on Home still show what was planned.

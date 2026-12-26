@@ -116,6 +116,8 @@ mod tests {
         assert_eq!(flip("[x] pay", false).unwrap(), "[ ] pay");
         assert_eq!(flip("call the doctor ✓ (report taken)", false), None);
         assert_eq!(flip("~~gym~~", true), None);
+        assert_eq!(flip("bus (ticket ✓)", true).unwrap(), "✓ bus (ticket ✓)");
+        assert_eq!(flip("✓ bus (ticket ✓)", false).unwrap(), "bus (ticket ✓)");
     }
 
     #[test]

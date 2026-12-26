@@ -354,15 +354,41 @@ fn split_items(cell: &str, sep: &str) -> Vec<String> {
     parts.into_iter().filter(|p| !md::plain(p).is_empty()).collect()
 }
 
+/// A tick that is about the item. One inside a bracket is about a detail ("night bus (ticket ✓)"),
+/// unless the bracket starts with it ("quiz (✓ Monday)").
+fn ticked(t: &str) -> bool {
+    let (mut depth, mut before) = (0usize, ' ');
+    for c in t.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '✓' | '✅' if depth == 0 || before == '(' => return true,
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            before = c;
+        }
+    }
+    false
+}
+
+/// Crossed out as a whole, with at most a reason in brackets after it: "~~gym~~ (closed)".
+fn given_up(t: &str) -> bool {
+    match t.rfind("~~").map(|i| t.split_at(i + 2)) {
+        Some((head, why)) => md::struck(head) && (why.trim().is_empty() || why.trim().starts_with('(') && why.trim().ends_with(')')),
+        None => false,
+    }
+}
+
 /// (done, dropped) for a plan item written as free text.
 pub fn classify(raw: &str) -> (bool, bool) {
     let t = raw.trim().trim_start_matches('*').trim();
-    let dropped = md::struck(raw.trim().trim_matches('*').trim());
+    let whole = raw.trim().trim_matches('*').trim();
     let lower = t.to_lowercase();
     // A tick after the task counts too ("call the doctor ✓ (report taken)"); items are
     // already split on the separator, so the tick belongs to this item.
-    let done = !dropped && (t.contains('✓') || t.contains('✅') || lower.starts_with("[x]"));
-    (done, dropped)
+    let done = !md::struck(whole) && (ticked(t) || lower.starts_with("[x]"));
+    (done, !done && given_up(whole))
 }
 
 /// The plan items in the tables of one `[[plan]]` entry; `tick`: with their place in the note.
@@ -729,5 +755,9 @@ mod tests {
         assert_eq!(classify("[x] pack"), (true, false));
         assert_eq!(classify("call the doctor"), (false, false));
         assert_eq!(classify("~~call the doctor ✓~~"), (false, true));
+        assert_eq!(classify("**night bus (ticket ✓, seat 27); then the metro**"), (false, false), "a detail is ticked, not the trip");
+        assert_eq!(classify("~~quiz~~ (✓ Monday)"), (true, false));
+        assert_eq!(classify("~~test on Sunday~~ (back on Monday)"), (false, true), "crossed out, with the reason");
+        assert_eq!(classify("~~3 blocks~~ 2 blocks (tired)"), (false, false), "changed, not given up");
     }
 }

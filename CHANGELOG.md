@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+
+- **A tick on a detail no longer finishes the whole item.** "Night bus (ticket ✓)" stays open until you tick the trip itself.
+  A tick before or after the item, or at the start of a bracket ("quiz (✓ Monday)"), counts as before.
+- **Crossed out with a reason counts as given up.** "~~Test on Sunday~~ (back on Monday)" was still shown as open.
+
 ## 0.6.1
 
 - **Eight times less work per change.** Atlas now keeps what it worked out from each note and redoes only the notes that
