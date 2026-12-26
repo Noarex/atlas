@@ -6,11 +6,12 @@ where you stand: no second record to keep, no account, no network.
 
 ![Home](docs/screenshots/home.png)
 
-- **Home**: today's checks, plan and log, the next few days, "you are here" on the road ahead, a small map.
+- **Home**: today's checks, plan and log (step to any other day with ← →), the next few days, "you are here" on the road ahead, a small map.
 - **Tree**: one big goal broken into areas, projects, topics and single records. Every node shows
   how full it is, what happened (matching log lines), what is next (matching plan rows) and its source note.
 - **Road**: milestones on a time line that compresses the far future.
-- **Progress**: one card per measured thing, with a small history where there is one.
+- **Progress**: one card per measured thing. Open one to see how the number is calculated and how it
+  moved over a day, week, month, year or all time.
 
 If something cannot be read it says `no data`, never `0`. There are no streak counters.
 Atlas never writes to your notes.
