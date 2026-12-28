@@ -349,7 +349,30 @@ fn split_items(cell: &str, sep: &str) -> Vec<String> {
     let parts: Vec<String> = if sep.is_empty() {
         vec![cell.trim().to_string()]
     } else {
-        cell.split(sep).map(|p| p.trim().to_string()).collect()
+        // A separator inside a bracket or a bold run is part of one item: "2 blocks (14.4 · 14.5)".
+        let (mut out, mut from, mut depth, mut bold, mut i) = (Vec::new(), 0, 0usize, false, 0);
+        while i < cell.len() {
+            let rest = &cell[i..];
+            if depth == 0 && !bold && rest.starts_with(sep) {
+                out.push(cell[from..i].trim().to_string());
+                i += sep.len();
+                from = i;
+                continue;
+            }
+            if rest.starts_with("**") {
+                bold = !bold;
+                i += 2;
+                continue;
+            }
+            match rest.as_bytes()[0] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            i += rest.chars().next().map_or(1, char::len_utf8);
+        }
+        out.push(cell[from..].trim().to_string());
+        out
     };
     parts.into_iter().filter(|p| !md::plain(p).is_empty()).collect()
 }
@@ -759,5 +782,16 @@ mod tests {
         assert_eq!(classify("~~quiz~~ (✓ Monday)"), (true, false));
         assert_eq!(classify("~~test on Sunday~~ (back on Monday)"), (false, true), "crossed out, with the reason");
         assert_eq!(classify("~~3 blocks~~ 2 blocks (tired)"), (false, false), "changed, not given up");
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    #[test]
+    fn a_separator_inside_a_bracket_or_bold_stays_in_its_item() {
+        let got = super::split_items("2 blocks (14.4 · 14.5) · **MAT: 13.8 · 14.1** (x) · read", " · ");
+        assert_eq!(got, ["2 blocks (14.4 · 14.5)", "**MAT: 13.8 · 14.1** (x)", "read"]);
+        assert_eq!(super::split_items("a · b", " · "), ["a", "b"]);
+        assert_eq!(super::split_items("çay (şeker · süt", " · "), ["çay (şeker · süt"]);
     }
 }
