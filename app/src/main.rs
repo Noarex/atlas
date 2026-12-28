@@ -180,6 +180,17 @@ fn main() {
                 .title("Atlas")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(420.0, 360.0)
+                // "open in obsidian" (obsidian://) and other app links: hand them to the system, the
+                // window stays on the map (it used to go to a blank "URL can't be shown" page with no way back).
+                .on_navigation(|url| {
+                    if matches!(url.scheme(), "http" | "https" | "tauri" | "about" | "data" | "blob") {
+                        return true;
+                    }
+                    if let Err(e) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>) {
+                        eprintln!("atlas-app: could not open {url}: {e}");
+                    }
+                    false
+                })
                 .build()?;
             Ok(())
         })
