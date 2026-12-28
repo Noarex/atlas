@@ -70,6 +70,8 @@ ul.plan li.done .txt { color: var(--subtext); }
 ul.plan li.dropped .txt { color: var(--muted); text-decoration: line-through; }
 ul.log li { display: grid; grid-template-columns: 6ch 1fr; padding: 1px 0; }
 ul.log li .time { color: var(--cyan); }
+a.logmore { display: inline-block; margin-top: 4px; color: var(--subtext); cursor: pointer; }
+a.logmore:hover { color: var(--cyan); }
 .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp.open { -webkit-line-clamp: unset; }
 .more { color: var(--muted); font-size: 11px; cursor: pointer; }

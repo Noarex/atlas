@@ -9,6 +9,7 @@ type Tab = "overview" | "note";
 const VIEWS: View[] = ["home", "tree", "road", "progress"];
 
 const S = {
+  logAll: false,
   data: null as Data | null,
   view: "home" as View,
   sel: "",
@@ -216,9 +217,7 @@ function otherDay(date: string): string {
   };
   const done = d.plan.filter(p => p.done).length;
   const plan = d.plan.length ? `<ul class="plain plan">${d.plan.map(item).join("")}</ul>` : `<div class="nodata">no plan row for this day</div>`;
-  const log = d.log.length
-    ? `<ul class="plain log">${[...d.log].reverse().map(e => `<li><span class="time">${e.time}</span><span>${inline(e.text)}</span></li>`).join("")}</ul>`
-    : `<div class="nodata">${past ? "nothing logged that day" : "the log fills in on the day"}</div>`;
+  const log = logList(d.log, past ? "nothing logged that day" : "the log fills in on the day");
   return `<div class="grid home"><div class="stack">
       <section class="panel"><h2>${dayNav(date)}<span class="spacer"></span><span>${!past ? "planned" : d.plan.length ? `${done}/${d.plan.length} planned items done` : ""}</span></h2>
         ${past ? `<div class="checks">${checks || '<span class="nodata">no daily checks configured</span>'}</div>` : ""}
@@ -227,6 +226,16 @@ function otherDay(date: string): string {
       ${past ? `<section class="panel"><h2>log <b>${d.log.length}</b> entries</h2>${log}</section>` : ""}
     </div>
     <div class="stack"><section class="panel"><h2>map<span class="spacer"></span><a data-view="tree">open tree →</a></h2>${miniTree()}</section></div></div>`;
+}
+
+const LOG_SHOWN = 5;
+function logList(entries: { time: string; text: string }[], empty: string): string {
+  if (!entries.length) return `<div class="nodata">${empty}</div>`;
+  const all = [...entries].reverse(), rest = all.length - LOG_SHOWN;
+  const shown = S.logAll || rest <= 0 ? all : all.slice(0, LOG_SHOWN);
+  const li = shown.map(e => `<li><span class="time">${e.time}</span><span>${inline(e.text)}</span></li>`).join("");
+  const more = rest > 0 ? `<a class="logmore" data-logmore="1">${S.logAll ? "show less" : `show ${rest} more`}</a>` : "";
+  return `<ul class="plain log">${li}</ul>${more}`;
 }
 
 function home(): string {
@@ -244,9 +253,7 @@ function home(): string {
   const up = t.upcoming.length
     ? `<ul class="plain next">${t.upcoming.map(u => `<li><span class="d">${dlabel(u.date)}</span><span class="clamp">${inline(u.text)}</span></li>`).join("")}</ul>`
     : '<div class="nodata">nothing planned</div>';
-  const log = t.log.length
-    ? `<ul class="plain log">${[...t.log].reverse().map(e => `<li><span class="time">${e.time}</span><span>${inline(e.text)}</span></li>`).join("")}</ul>`
-    : '<div class="nodata">nothing logged yet today</div>';
+  const log = logList(t.log, "nothing logged yet today");
   const next = D().road.filter(r => r.days >= 0).slice(0, 4)
     .map(r => `<li><span class="d">${rel(r.days)}</span><span>${esc(r.label)} <span class="muted">· ${dlabel(r.date)}</span></span></li>`).join("");
   return `<div class="grid home">
@@ -694,8 +701,9 @@ function pickHit(id: string | undefined): void {
 
 // ------------------------------------------------------------ events
 document.addEventListener("click", e => {
-  const t = (e.target as Element).closest<HTMLElement>("[data-tick],[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
+  const t = (e.target as Element).closest<HTMLElement>("[data-logmore],[data-tick],[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
   if (!t || !S.data) return;
+  if (t.dataset.logmore) { S.logAll = !S.logAll; return render(true); }
   if (t.dataset.tick) { void sendTick(t); return; }
   if (t.dataset.day) { const k = +t.dataset.day; if (k) stepDay(k); else { S.day = ""; render(); } return; }
   if (t.dataset.range) { S.range = t.dataset.range as Range; return render(true); }
