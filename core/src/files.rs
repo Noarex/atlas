@@ -29,3 +29,12 @@ pub fn replace(path: &Path, text: &str, secret: bool) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     })
 }
+
+/// The same for a file that may not exist yet.
+pub fn put(path: &Path, text: &str, secret: bool) -> std::io::Result<()> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    replace(path, text, secret)
+}

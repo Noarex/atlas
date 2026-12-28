@@ -27,6 +27,7 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 | `vault` | the notes folder; `~` and paths relative to the config file work |
 | `obsidian_vault` | vault name for "open in Obsidian" links (default: the folder name) |
 | `private` | folders Atlas never reads or serves, e.g. `["Journal", "Finance/Taxes"]`. `"!Journal/Plans.md"` makes an exception for one note or folder inside them. An entry that does not exist is reported, because it hides nothing |
+| `map` | a second TOML file, usually inside the notes folder (a path relative to it), that holds the parts about your life: `title`, `[locale]`, `[daily]`, `[[plan]]`, `[today]`, `[road]`, `[[node]]`. Anything else in it is ignored and reported, so a synced map can never open a private folder or change who may connect |
 | `only` | the other way round: the only folders and notes Atlas may read, e.g. `["Projects", "Plan.md"]`. New folders stay out until you list them. `private` still applies inside them |
 
 ## `[server]`
@@ -41,10 +42,24 @@ expressions (Rust `regex` syntax plus look-around); write them in single quotes
 All three (`hosts`, `edit`, `key`) can be set in the settings panel (`c`), on this computer only. The panel changes just those
 lines of the file; your comments and order stay.
 
-Without `edit = true` Atlas never writes to the notes folder. Without a `key`, anyone who can
+Without `edit = true` and `[claude]` Atlas never writes to the notes folder. Without a `key`, anyone who can
 reach a listed address can read the notes; Atlas reports that for every address that is not this
 computer or a Tailscale one. It speaks plain HTTP, so the key can be seen on the network it travels
 over: use a VPN outside your home.
+
+## `[claude]`: kept up to date by Claude
+
+`enabled = true`, or the switch under `c`. Atlas itself never calls Claude and sends nothing anywhere: it only leaves two
+files in the notes folder, for a Claude Code session or a scheduled `claude -p` of yours to read.
+
+- The first time you switch it on in the settings, the map keys move into `atlas.toml` in the notes folder and `map` points to it.
+  A copy of the old config stays next to it as `atlas.before-claude.toml`.
+- `.atlas/requests.md`: what Atlas needs, rewritten when it changes. Broken references, and goals that have notes but no measure.
+  `measure = false` on a node says that it needs none.
+- `.atlas/asks.md`: lines typed on the page (`a`). Whoever did one ticks it: `- [x]`. From another device this needs `key`.
+
+A line for your `CLAUDE.md`: "Atlas shows my goals from `atlas.toml`. When a course, habit, goal or fixed date is added, changes or
+ends, edit it in the same change; then look at `.atlas/requests.md` and `.atlas/asks.md`."
 
 ## `[locale]`
 

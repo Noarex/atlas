@@ -95,7 +95,7 @@ export interface Data {
   generated: string;
   tag: string;
   today: Today;
-  days?: DayView[];
+  days_tag?: string;                    // changes when /api/days (every day but today) has something new
   history_tag?: string;                 // changes when /api/history has something new
   nodes: Record<string, Node>;
   root: string | null;
@@ -103,6 +103,7 @@ export interface Data {
   vault_name: string;
   theme: Theme;
   problems: string[];
+  claude?: { map?: string | null; requests: string[]; asks?: string[] };   // only in Claude mode
   edit?: boolean;
   pinned?: boolean;
   config_path?: string;

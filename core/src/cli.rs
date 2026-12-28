@@ -64,7 +64,8 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         };
     }
-    let cfg = match config::load(&cfg_path) {
+    let loaded = if cmd == "serve" { config::load_at_start(&cfg_path) } else { config::load(&cfg_path) };
+    let cfg = match loaded {
         Ok(c) => c,
         Err(e) => {
             let hint = if cfg_path.exists() { String::new() } else { "\n\nno config yet: run `atlas init /path/to/notes`".into() };
@@ -142,6 +143,10 @@ fn check(d: &Value) {
     }
     println!("nodes: {}, road: {} milestones, theme: {}", d["nodes"].as_object().map_or(0, |o| o.len()),
              len(&d["road"]), d["theme"]["name"].as_str().unwrap_or("?"));
+    if let Some(r) = d["claude"]["requests"].as_array() {
+        println!("claude: on, {} request(s)", r.len());
+        r.iter().for_each(|r| println!("  request: {}", r.as_str().unwrap_or("")));
+    }
     for p in d["problems"].as_array().into_iter().flatten() {
         println!("problem: {}", p.as_str().unwrap_or(""));
     }

@@ -235,3 +235,26 @@ ul.parts li .k { flex: 1; }
 .tick.ok { color: var(--green); }
 .tick:hover, .tick:focus-visible { color: var(--accent); }
 .tick[disabled] { cursor: default; opacity: .6; }
+
+/* daily checks over two weeks, what moved, pace */
+ul.habits { margin: 8px 0; }
+ul.habits li, ul.week li { display: flex; gap: 10px; align-items: baseline; }
+ul.habits li { flex-wrap: wrap; column-gap: 10px; row-gap: 0; } ul.habits li > * { white-space: nowrap; }
+ul.habits .k { min-width: 13ch; }
+ul.habits .cells { letter-spacing: 2px; }
+ul.habits .f { color: var(--green); } ul.habits .e { color: var(--muted); }
+ul.week li { cursor: pointer; } ul.week .k { flex: 1; } ul.week .d { min-width: 4ch; text-align: right; }
+.pace { color: var(--cyan); font-size: 12px; }
+
+/* overlays: keys, a line for Claude */
+.overlay {
+  position: fixed; top: 12%; left: 50%; transform: translateX(-50%); width: min(720px, 92vw); padding: 12px;
+  background: var(--bg); border: 1px solid var(--accent); box-shadow: 0 10px 40px #0008; z-index: 9;
+}
+.overlay[hidden] { display: none; }
+#ask input { width: 100%; box-sizing: border-box; background: var(--bg_alt); color: var(--text); border: 1px solid var(--overlay); font: 14px var(--mono); padding: 10px 12px; outline: none; }
+#ask .hint { margin: 6px 0 0; } #ask ul { margin: 6px 0 0; padding-left: 16px; color: var(--subtext); }
+#help dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 8px 0 0; } #help dd { margin: 0; }
+[data-ask], [data-help] { cursor: pointer; }
+#hits li.innote > span:first-child { min-width: 0; }
+#hits li .line { display: block; color: var(--subtext); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

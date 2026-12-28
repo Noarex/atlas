@@ -4,12 +4,14 @@
 
 mod kept;
 mod metrics;
+mod search;
 mod tree;
 mod vault;
 
 pub use kept::{Line, Log, Text};
 use metrics::iso;
 pub use metrics::{fmt, metric};
+pub use search::search_notes;
 pub use tree::{build_tree, leaf_keyword, slug};
 pub use vault::{GitRev, Vault, commit_before, first_commit};
 
@@ -633,8 +635,9 @@ pub fn build(cfg: &Value, now: NaiveDateTime) -> Value {
 fn settings_problems(cfg: &Value, vault: &Vault) -> Vec<String> {
     let mut out = vec![];
     const KNOWN: &[(&str, &[&str])] = &[
-        ("", &["title", "vault", "obsidian_vault", "private", "only", "server", "locale", "theme", "daily", "plan", "today", "road", "node"]),
+        ("", &["title", "vault", "map", "map_ignored", "map_error", "claude", "obsidian_vault", "private", "only", "server", "locale", "theme", "daily", "plan", "today", "road", "node"]),
         ("server", &["port", "hosts", "key", "edit"]),
+        ("claude", &["enabled"]),
         ("locale", &["months", "weekdays", "day_starts_at", "date_order"]),
         ("theme", &["name", "follow"]),
         ("daily", &["path", "date_format", "entry", "lookback_days", "tasks", "optional"]),
@@ -644,6 +647,12 @@ fn settings_problems(cfg: &Value, vault: &Vault) -> Vec<String> {
         for k in at.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| !keys.contains(&k.as_str())) {
             out.push(if table.is_empty() { format!("unknown setting {k:?}") } else { format!("unknown setting {k:?} in [{table}]") });
         }
+    }
+    if let Some(e) = s(cfg, "map_error") {
+        out.push(format!("the map is not in use: {e}"));
+    }
+    for k in list(cfg, "map_ignored") {
+        out.push(format!("the map cannot set {k}: that belongs in the config on this computer"));
     }
     unknown_keys(cfg, &mut out);
     if !vault.root.is_dir() {
@@ -671,7 +680,7 @@ fn settings_problems(cfg: &Value, vault: &Vault) -> Vec<String> {
 /// Misspelt settings inside the lists: nodes with their metrics and children, plan, road, today.
 /// One list of words for every metric kind: what matters is that a typo does not go unseen.
 fn unknown_keys(cfg: &Value, out: &mut Vec<String>) {
-    const NODE: &[&str] = &["id", "title", "parent", "note", "summary", "keywords", "icon", "calm", "metric", "children"];
+    const NODE: &[&str] = &["id", "title", "parent", "note", "summary", "keywords", "icon", "calm", "metric", "children", "measure"];
     const METRIC: &[&str] = &["kind", "file", "section", "glob", "exclude", "pattern", "label", "unit", "target", "target_pattern",
         "start", "order", "pick", "strip", "show_pct", "optional", "context", "table", "value_col", "date_col", "last", "keep",
         "aggregate", "days", "date", "good", "bad", "min_coverage", "part", "name", "weight"];

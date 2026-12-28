@@ -107,7 +107,7 @@ under `private` are never served; with `only`, nothing but the folders you list 
 
 ## Keys
 
-`1`–`4` views · `/` search · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian · `c` settings: ticking, phone access and password, any problems, the config's path; in the desktop app also `e` open it in your editor, `f` show it in the file manager, `n` pick another notes folder
+`1`–`4` views · `/` search goals and notes · `?` all keys · `a` a line for Claude (Claude mode) · `j` `k` move · `h` `l` fold · `⏎` open · `esc` back · `o` open in Obsidian · `c` settings: ticking, phone access and password, any problems, the config's path; in the desktop app also `e` open it in your editor, `f` show it in the file manager, `n` pick another notes folder
 
 ## Build from source
 

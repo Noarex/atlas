@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderMd } from "../src/markdown";
+import { deadline, habits, moved, pace } from "../src/pace";
+import type { DayView, Milestone, Node, Today } from "../src/types";
 import { rows } from "../src/settings";
 import { bar, color, esc, gaps, inline, norm, parseISO, pct } from "../src/util";
 
@@ -92,4 +94,28 @@ test("the settings panel shows what is on, and locks an open network without a p
   assert.doesNotMatch(safe, /disabled/);
   assert.match(safe, /data-nokey/);
   assert.doesNotMatch(rows({ here: false }), /<button|<input/);
+});
+
+test("a week's movement and the pace to the deadline", () => {
+  const h = { "2027-01-01": { a: [0.4, null] as [number, null] } };
+  assert.equal(moved(h, "a", "2027-01-08", 0.6)!.toFixed(2), "0.20");
+  assert.equal(moved(h, "a", "2027-01-10", 0.6)!.toFixed(2), "0.20");   // no record exactly a week ago
+  assert.equal(moved(h, "a", "2027-01-05", 0.6), null);
+  assert.equal(moved(h, "b", "2027-01-08", 0.6), null);
+  const n = { id: "a", title: "GEO109", pct: 0.6 } as Node;
+  const road = [{ label: "Final GEO109E", days: -3 }, { label: "XGEO109", days: 1 }, { label: "Final GEO109E", days: 10 }] as Milestone[];
+  assert.equal(deadline(n, road)?.days, 10);
+  assert.equal(pace(n, road, h, "2027-01-08"), "Final GEO109E in 10d · 40% left: 4 a day (last week 2.9)");
+  assert.equal(pace({ ...n, pct: 1 }, road, h, "2027-01-08"), "");
+  assert.equal(pace({ ...n, title: "GEO" }, road, h, "2027-01-08"), "");
+});
+
+test("a check missed yesterday and open today is slipping", () => {
+  const day = (date: string, done: boolean) => ({ date, checks: [{ name: "Book", done }] }) as DayView;
+  const t = (done: boolean) => ({ date: "2027-01-08", checks: [{ name: "Book", done }] }) as Today;
+  const [open] = habits(t(false), [day("2027-01-06", true), day("2027-01-07", false)], 4);
+  assert.deepEqual(open, { name: "Book", cells: [null, true, false, false], streak: 0, slipping: true });
+  const [kept] = habits(t(true), [day("2027-01-06", true), day("2027-01-07", true)], 4);
+  assert.deepEqual([kept.streak, kept.slipping], [3, false]);
+  assert.equal(habits(t(false), [day("2027-01-07", true)], 4)[0].streak, 1);
 });

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+- **Claude mode**, one switch in the settings, off by default. The map of your goals moves from the config into your notes, where
+  Claude Code can keep it up to date. Atlas lists what it needs in `.atlas/requests.md`: broken references, and goals that have
+  notes but no measure. Press `a` to leave Claude a line ("add my exam on 12 March"). See `docs/config.md`.
+- **Search reads the notes.** `/` also finds lines inside your notes and opens the note there. Private folders stay out.
+- **This week:** how many points each goal moved in 7 days, on Home and on the goal.
+- **Pace:** a goal named in a coming milestone shows how much a day is left, next to last week's speed.
+- **Daily checks over 14 days,** with the run of days, and a mark on the one you missed yesterday.
+- `?` lists the keys.
+- **Smaller updates:** the page fetches the other days only when they change, not with every update.
+- **A mistake in a map no longer stops the start:** the page opens and names it.
+- The map can be a file of its own with `map = "..."`, also without Claude mode.
+
 ## 0.6.2
 
 - **A tick on a detail no longer finishes the whole item.** "Night bus (ticket ✓)" stays open until you tick the trip itself.

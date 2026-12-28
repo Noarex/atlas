@@ -1,5 +1,6 @@
 // Atlas interface: home, tree, road and progress views over /api/data.
 import { renderMd } from "./markdown";
+import { habits, moved, pace, shiftDay } from "./pace";
 import { openSettings, refreshSettings, settingsKey } from "./settings";
 import type { Data, DayView, History, Metric, Milestone, Node, Part, PlanEntry, Point, Today } from "./types";
 import { tick, $, $$, DAYS, MONTHS, bar, color, dlabel, esc, gaps, inline, norm, parseISO, pct, rel, whole } from "./util";
@@ -23,6 +24,8 @@ const S = {
   error: "",
   day: "",                         // the day shown on home ("" = today)
   history: {} as History, historyTag: "",
+  days: [] as DayView[], daysTag: "",   // every day but today
+  find: "",                        // words to show in the note just opened from the search
   range: "1m" as Range,            // chart range in the detail view
 };
 type Range = "1d" | "1w" | "1m" | "1y" | "all";
@@ -52,6 +55,7 @@ async function load(tag: string, wait: number): Promise<void> {
   S.data = j as Data;
   S.notes.clear();
   void loadHistory();
+  void loadDays();
   applyTheme();
   clock();
   if (!S.sel || !D().nodes[S.sel]) S.sel = D().root ?? "";
@@ -68,7 +72,18 @@ async function loadHistory(): Promise<void> {
   if (!r?.ok) return;            // tried again with the next change
   S.history = await r.json() as History;
   S.historyTag = tag;
-  if (S.view === "tree" || S.view === "progress") render(true, true);
+  render(true, true);
+}
+
+/** The days before and after today: half of the data, and most updates do not touch them. */
+async function loadDays(): Promise<void> {
+  const tag = D().days_tag ?? "";
+  if (tag === S.daysTag) return;
+  const r = await fetch("/api/days").catch(() => null);
+  if (!r?.ok) return;            // tried again with the next change
+  S.days = await r.json() as DayView[];
+  S.daysTag = tag;
+  if (S.view === "home") render(true, true);
 }
 
 /** `?bench`: time each view's render and print it to the console (used to check the speed targets). */
@@ -108,7 +123,9 @@ function syncLine(): void {
   if (!S.data) return;
   const ago = Math.round((Date.now() - S.lastSync) / 1000);
   const probs = D().problems.length ? ` · <a class="warn" data-cfg title="${esc(D().problems.join("\n"))}">${D().problems.length} config problem(s)</a>` : "";
-  el.innerHTML = `<span class="ok">●</span> live · checked ${ago < 3 ? "just now" : ago + "s ago"} · theme ${esc(D().theme.name)}${probs}`;
+  const c = D().claude;
+  const claude = c ? ` · <a data-cfg title="${esc(c.requests.join("\n") || "nothing to fix")}">claude on${c.requests.length ? `, ${c.requests.length} to fix` : ""}</a> · <a data-ask title="${esc((c.asks ?? []).join("\n") || "a line for Claude: add, change or fix something here")}">tell claude${c.asks?.length ? ` (${c.asks.length} waiting)` : ""}</a>` : "";
+  el.innerHTML = `<span class="ok">●</span> live · checked ${ago < 3 ? "just now" : ago + "s ago"} · theme ${esc(D().theme.name)}${claude}${probs}`;
 }
 
 function now(): Date {
@@ -176,14 +193,8 @@ function mtext(m: Metric | null | undefined): string {
 
 // ---- home
 // ---- days: step through yesterday / tomorrow on home
-const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-function shiftDay(iso: string, n: number): string {
-  const d = parseISO(iso);
-  d.setDate(d.getDate() + n);
-  return isoDay(d);
-}
 function dayBounds(): [string, string] {
-  const ds = (D().days ?? []).map(d => d.date);
+  const ds = (S.days).map(d => d.date);
   const t = D().today.date;
   return [ds[0] && ds[0] < t ? ds[0] : t, ds.length && ds[ds.length - 1] > t ? ds[ds.length - 1] : t];
 }
@@ -207,7 +218,7 @@ function dayNav(date: string): string {
 }
 function otherDay(date: string): string {
   const t = D().today;
-  const d: DayView = (D().days ?? []).find(x => x.date === date) ?? { date, label: date, plan: [], log: [], checks: [] };
+  const d: DayView = (S.days).find(x => x.date === date) ?? { date, label: date, plan: [], log: [], checks: [] };
   const past = date < t.date;
   const checks = d.checks.map(c => `<span class="check ${c.done ? "done" : ""}" title="${esc(c.text ?? "not logged that day")}">
       <span class="box">[${c.done ? "x" : " "}]</span> ${esc(c.name)}${c.time ? `<span class="t">${c.time}</span>` : ""}</span>`).join("");
@@ -260,7 +271,7 @@ function home(): string {
     <div class="stack">
       <section class="panel"><h2>${dayNav(t.date)}<span class="spacer"></span><span>the day ends when you sleep</span></h2>
         <div class="checks">${checks || '<span class="nodata">no daily checks configured</span>'}</div>
-        ${counters}
+        ${habitStrip(t)}${counters}
         <div class="section-title">plan</div>${plan}
         ${t.yesterday_open ? `<div class="muted" style="margin-top:6px">${t.yesterday_open} open item(s) left on yesterday's row</div>` : ""}
         <div class="section-title">next 3 days</div>${up}
@@ -270,9 +281,33 @@ function home(): string {
     <div class="stack">
       <section class="panel"><h2>you are here</h2><div class="road mini" data-road="mini"></div>
         <ul class="plain next" style="margin-top:6px">${next}</ul></section>
+      ${weekPanel()}
       <section class="panel"><h2>map<span class="spacer"></span><a data-view="tree">open tree →</a></h2>${miniTree()}</section>
     </div></div>`;
 }
+
+/** The daily checks over two weeks; one missed yesterday and still open today stands out. */
+function habitStrip(t: Today): string {
+  if (!S.days.length || !t.checks.length) return "";
+  const cell = (x: boolean | null) => x == null ? '<span class="e">·</span>' : x ? '<span class="f">■</span>' : '<span class="e">□</span>';
+  return `<ul class="plain habits" title="the last 14 days, today on the right">${habits(t, S.days).map(h => `<li><span class="k">${esc(h.name)}</span><span class="cells">${h.cells.map(cell).join("")}</span>
+    <span class="muted">${h.streak > 1 ? `${h.streak} days in a row` : ""}</span>${h.slipping ? '<span class="tag warn">missed yesterday</span>' : ""}</li>`).join("")}</ul>`;
+}
+
+const points = (d: number) => `<span class="${d > 0 ? "ok" : "warn"}">${d > 0 ? "+" : "−"}${Math.abs(Math.round(d * 100))}</span>`;
+/** A change too small to show as a whole percent is none. */
+function weekOf(n: Node): number | null {
+  const d = moved(S.history, n.id, D().today.date, n.pct);
+  return d != null && Math.abs(d) >= 0.005 ? d : null;
+}
+function weekPanel(): string {
+  const rows = Object.values(D().nodes).filter(n => n.metric && !n.leaf).map(n => ({ n, d: weekOf(n) }))
+    .filter((x): x is { n: Node; d: number } => x.d != null).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 6);
+  if (!rows.length) return "";
+  return `<section class="panel"><h2>this week<span class="spacer"></span><span>percent points in 7 days</span></h2><ul class="plain week">${
+    rows.map(({ n, d }) => `<li data-node="${esc(n.id)}"><span class="d">${points(d)}</span><span class="k">${esc(n.title)}</span>${pct(n.pct, n.calm)}</li>`).join("")}</ul></section>`;
+}
+const paceLine = (n: Node) => { const p = pace(n, D().road, S.history, D().today.date); return p ? `<div class="pace">${esc(p)}</div>` : ""; };
 
 // A leading time ("08:30 …", "08:30–10:00 …") or deadline ("until 10:59", "10:59'a kadar")
 // lets an open item show that its moment has passed or is close.
@@ -400,7 +435,7 @@ function detail(n: Node | undefined): string {
   const state = n.leaf && n.done != null ? (n.done ? ' <span class="ok">done</span>' : ' <span class="warn">open</span>') : "";
   const head = `<div class="crumbs">${crumbs || "root"}</div><h1>${esc(n.title)}</h1>
     <div class="bigm" style="--c:${color(n.pct, n.calm)}">${bar(n.pct, 24, n.calm)} ${pct(n.pct, n.calm)} &nbsp;${!m && n.pct != null ? `<span class="muted">${n.measured ? "" : `average of ${n.children.length} parts`}</span>` : mtext(m)}${gapNote(n)}${state}</div>
-    ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}
+    ${m?.context ? `<div class="muted">${esc(m.context)}</div>` : ""}${paceLine(n)}
     ${m?.series && !m.parts ? spark(m) : ""}${tabs}`;
   if (S.tab === "note" && note) return head + `<div class="note" id="note" data-path="${esc(note)}">loading ${esc(note)}…</div>`;
 
@@ -555,6 +590,13 @@ async function afterTree(scrollSel: boolean, scroll: number[] | null = null): Pr
   const now = $("#note");
   if (!now || now.dataset.path !== path) return;
   now.innerHTML = (S.notePath ? `<div class="muted">${esc(path)}</div>` : "") + renderMd(text, D().edit ? path : "");
+  if (S.find) {
+    const words = norm(S.find).split(/\s+/).filter(Boolean);
+    const el = $$("#note li, #note h1, #note h2, #note h3, #note h4, #note tr, #note p").filter(e => { const t = norm(e.textContent ?? ""); return words.every(w => t.includes(w)); }).pop();
+    if (el) { el.classList.add("hit"); if (!scroll) el.scrollIntoView({ block: "center" }); }
+    if (scroll) $$("main, .tree, .detail").forEach((e, i) => (e.scrollTop = scroll[i] ?? 0));
+    return;
+  }
   const n = N(S.sel);
   const needle = norm(n.leaf ? n.title.slice(0, 40) : n.anchor ?? "");
   if (needle && !S.notePath) {
@@ -565,9 +607,10 @@ async function afterTree(scrollSel: boolean, scroll: number[] | null = null): Pr
   if (scroll) $$("main, .tree, .detail").forEach((e, i) => (e.scrollTop = scroll[i] ?? 0));
 }
 
-async function openNote(path: string): Promise<void> {
+async function openNote(path: string, find = ""): Promise<void> {
+  S.find = find;
   const owner = Object.values(D().nodes).find(x => x.note === path && !x.leaf);
-  if (owner) { S.notePath = ""; return go("tree", owner.id, "note"); }
+  if (owner && !find) { S.notePath = ""; return go("tree", owner.id, "note"); }
   S.notePath = path;
   if (S.view !== "tree" || S.tab !== "note") return go("tree", S.sel, "note");
   render(true);
@@ -676,8 +719,8 @@ function card(n: Node): string {
   const big = m && !m.error ? esc(m.text ?? "") : n.pct != null ? whole(n.pct) + "%" : '<span class="nodata">no data</span>';
   return `<section class="panel card ${n.id === S.psel ? "sel" : ""}" data-node="${esc(n.id)}" style="--c:${color(n.pct, n.calm)}">
     <div class="path">${esc(path)}</div><div><b>${esc(n.title)}</b> ${m?.label ? `<span class="muted">· ${esc(m.label)}</span>` : ""}</div>
-    <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}${gapNote(n)}</div>
-    ${m?.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}${m?.series ? spark(m) : ""}</section>`;
+    <div class="big">${big}</div><div>${bar(n.pct, 28, n.calm)} ${pct(n.pct, n.calm)}${weekOf(n) != null ? ` <span class="muted" title="percent points in 7 days">${points(weekOf(n)!)} this week</span>` : ""}${gapNote(n)}</div>
+    ${m?.context ? `<div class="ctx">${esc(m.context)}</div>` : ""}${paceLine(n)}${m?.series ? spark(m) : ""}</section>`;
 }
 
 // ------------------------------------------------------------ search
@@ -692,22 +735,40 @@ function searchHits(q: string): void {
   const nq = norm(q.trim());
   const all = Object.values(D().nodes);
   const hits = (nq ? all.filter(n => norm(n.title).includes(nq) || norm(n.note ?? "").includes(nq)) : all.filter(n => !n.leaf)).slice(0, 40);
-  $("#hits")!.innerHTML = hits.map((n, i) => `<li class="${i ? "" : "on"}" data-id="${esc(n.id)}">${n.leaf ? "·" : "▸"} ${esc(n.title)}<span class="p">${esc(ancestors(n.id).slice(1).map(a => a.title).join(" / "))}</span></li>`).join("");
+  $("#hits")!.innerHTML = hitRows(hits.slice(0, nq ? 12 : 40));
+  clearTimeout(asked);
+  if (nq.length < 2) return;
+  asked = window.setTimeout(async () => {
+    const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`).catch(() => null);
+    if (!r?.ok || $<HTMLInputElement>("#q")!.value !== q) return;      // typed on meanwhile
+    const notes = (await r.json()).notes as { path: string; lines: string[] }[];
+    if ($("#search")!.hidden) return;
+    const first = !$("#hits li");
+    $("#hits")!.insertAdjacentHTML("beforeend", notes.map((x, i) => `<li class="innote ${first && !i ? "on" : ""}" data-path="${esc(x.path)}"><span>≡ ${esc(x.path.split("/").pop()!.replace(/\.md$/, ""))}
+      ${x.lines.map(l => `<span class="line">${esc(l)}</span>`).join("")}</span><span class="p">${esc(x.path.split("/").slice(0, -1).join(" / "))}</span></li>`).join("")
+      || (first ? '<li class="nodata">nothing found</li>' : ""));
+  }, 150);
 }
-function pickHit(id: string | undefined): void {
+let asked = 0;
+function hitRows(hits: Node[]): string {
+  return hits.map((n, i) => `<li class="${i ? "" : "on"}" data-id="${esc(n.id)}">${n.leaf ? "·" : "▸"} ${esc(n.title)}<span class="p">${esc(ancestors(n.id).slice(1).map(a => a.title).join(" / "))}</span></li>`).join("");
+}
+function pickHit(li: HTMLElement | undefined): void {
   $("#search")!.hidden = true;
-  if (id) go("tree", id);
+  if (li?.dataset.path) return void openNote(li.dataset.path, $<HTMLInputElement>("#q")!.value.trim());
+  if (li?.dataset.id) go("tree", li.dataset.id);
 }
 
 // ------------------------------------------------------------ events
 document.addEventListener("click", e => {
   const t = (e.target as Element).closest<HTMLElement>("[data-logmore],[data-tick],[data-day],[data-range],[data-totree],[data-view],[data-node],[data-sel],[data-tab],[data-wiki],[data-note],.clamp,#hits li");
   if (!t || !S.data) return;
+  S.find = "";
   if (t.dataset.logmore) { S.logAll = !S.logAll; return render(true); }
   if (t.dataset.tick) { void sendTick(t); return; }
   if (t.dataset.day) { const k = +t.dataset.day; if (k) stepDay(k); else { S.day = ""; render(); } return; }
   if (t.dataset.range) { S.range = t.dataset.range as Range; return render(true); }
-  if (t.matches("#hits li")) return pickHit(t.dataset.id);
+  if (t.matches("#hits li")) return pickHit(t);
   if (t.dataset.totree) return go("tree", t.dataset.totree);
   if (t.dataset.view) return go(t.dataset.view as View);
   if (t.dataset.node) return go(S.view === "progress" ? "progress" : "tree", t.dataset.node);
@@ -738,12 +799,14 @@ document.addEventListener("keydown", e => {
   if (!S.data) return;
   const panel = $("#cfgpanel")!;
   if (!panel.hidden) return settingsKey(D(), e);
+  if (!$("#ask")!.hidden) { if (e.key === "Escape") $("#ask")!.hidden = true; return; }
+  if (!$("#help")!.hidden) { $("#help")!.hidden = true; if (e.key === "Escape" || e.key === "?") return; }
   const search = $("#search")!;
   if (!search.hidden) {
     const items = $$("#hits li");
     let i = items.findIndex(x => x.classList.contains("on"));
     if (e.key === "Escape") { search.hidden = true; return; }
-    if (e.key === "Enter") { e.preventDefault(); return pickHit(items[i]?.dataset.id); }
+    if (e.key === "Enter") { e.preventDefault(); return pickHit(items[i]); }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       items[i]?.classList.remove("on");
@@ -757,6 +820,9 @@ document.addEventListener("keydown", e => {
   const k = e.key;
   if (k === "/") { e.preventDefault(); return openSearch(); }
   if (k === "c") return void openSettings(D());
+  if (k === "?") { $("#help")!.hidden = false; return; }
+  if (k === "a" && D().claude) { e.preventDefault(); return openAsk(); }
+  if (S.find && k !== "o") S.find = "";
   if (/^[1-4]$/.test(k)) return go(VIEWS[+k - 1]);
   if (k === "Escape" && S.view === "progress" && S.psel) return go("progress");
   if (k === "Escape") return history.back();
@@ -783,6 +849,28 @@ document.addEventListener("keydown", e => {
 
 document.addEventListener("click", e => {
   if ((e.target as Element).closest("[data-cfg]") && S.data) void openSettings(D());
+});
+// ---- a line for Claude (Claude mode)
+function openAsk(): void {
+  $("#ask")!.hidden = false;
+  $("#asked")!.innerHTML = (D().claude?.asks ?? []).map(a => `<li>${esc(a)}</li>`).join("");
+  $("#askerr")!.textContent = "";
+  $<HTMLInputElement>("#askline")!.focus();
+}
+$("#ask")!.addEventListener("submit", async e => {
+  e.preventDefault();
+  const line = $<HTMLInputElement>("#askline")!;
+  if (!line.value.trim()) return;
+  const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json", "X-Atlas": "ask" }, body: JSON.stringify({ text: line.value }) }).catch(() => null);
+  if (!r?.ok) { $("#askerr")!.textContent = (await r?.json().catch(() => null))?.error ?? "no connection"; return; }   // what was typed stays
+  line.value = "";
+  $("#ask")!.hidden = true;
+});
+document.addEventListener("click", e => {
+  const t = e.target as Element;
+  if (t.closest("[data-ask]") && S.data) openAsk();
+  else if (t.closest("[data-help]")) $("#help")!.hidden = !$("#help")!.hidden;
+  else if (!t.closest("#help")) $("#help")!.hidden = true;
 });
 $("#q")!.addEventListener("input", e => searchHits((e.target as HTMLInputElement).value));
 window.addEventListener("hashchange", route);

@@ -50,6 +50,7 @@ struct State {
     tag: String,
     body: Arc<Vec<u8>>,
     history: Arc<Vec<u8>>,
+    days: Arc<Vec<u8>>,
 }
 
 fn tag_of(bytes: &[u8]) -> String {
@@ -70,6 +71,15 @@ impl Shared {
             && let Some(p) = data["problems"].as_array_mut()
         {
             p.insert(0, json!(format!("config edit not applied, still using the last good one: {e}")));
+        }
+        if crate::claude::on(&cfg) {
+            let requests = crate::claude::requests(&cfg, &data);
+            if let Err(e) = crate::claude::write(&cfg, &requests)
+                && let Some(p) = data["problems"].as_array_mut()
+            {
+                p.push(json!(format!("cannot write {}: {e}", crate::claude::REQUESTS)));
+            }
+            data["claude"]["requests"] = json!(requests);
         }
         if let Some(p) = data["problems"].as_array_mut() {
             p.extend(exposure(&cfg).into_iter().map(Value::from));
@@ -117,6 +127,14 @@ impl Shared {
         }
         let hist = kept.bytes.clone();
         drop(kept);
+        // The other days are more than half of the data and rarely change: served on their own too.
+        let date = data["today"]["date"].clone();
+        let mut days = data.as_object_mut().and_then(|o| o.remove("days")).unwrap_or(json!([]));
+        if let Some(d) = days.as_array_mut() {
+            d.retain(|d| d["date"] != date);
+        }
+        let days = serde_json::to_vec(&days).unwrap_or_default();
+        data["days_tag"] = json!(tag_of(&days));
         data["history_tag"] = json!(tag_of(&hist));
         data["config_path"] = json!(self.cfg_path.display().to_string());
         let generated = data.as_object_mut().and_then(|o| o.remove("generated"));
@@ -130,6 +148,7 @@ impl Shared {
             st.tag = tag;
             st.body = Arc::new(body);
             st.history = hist;
+            st.days = Arc::new(days);
             self.changed.notify_all();
         }
     }
@@ -241,7 +260,8 @@ fn watch(shared: Arc<Shared>) {
             if let Err(e) = w.watch(&vault, RecursiveMode::Recursive) {
                 eprintln!("atlas: cannot watch {}: {e}", vault.display());
             }
-            for f in [Some(shared.cfg_path.clone()), theme.clone()].into_iter().flatten() {
+            let map = s(&cfg, "map").map(PathBuf::from).filter(|m| !m.starts_with(&vault));
+            for f in [Some(shared.cfg_path.clone()), theme.clone(), map].into_iter().flatten() {
                 if let Some(dir) = f.parent() {
                     let _ = w.watch(dir, RecursiveMode::NonRecursive);
                 }
@@ -279,7 +299,8 @@ fn watch(shared: Arc<Shared>) {
         }
         let notes = shared.vault();
         let paths: Vec<&PathBuf> = events.iter().flat_map(|e| e.paths.iter()).collect();
-        let config_changed = paths.iter().any(|p| **p == shared.cfg_path);
+        let map = s(&shared.cfg.read().unwrap(), "map").map(|m| Path::new(m).canonicalize().unwrap_or_else(|_| m.into()));
+        let config_changed = paths.iter().any(|p| **p == shared.cfg_path || Some(*p) == map.as_ref());
         let relevant = timed_out
             || events.iter().any(|e| e.need_rescan())
             || config_changed
@@ -425,6 +446,23 @@ fn tick(shared: &Shared, req: &mut Request) -> Result<(), (u16, String)> {
     }
 }
 
+/// `POST /api/ask {text}`: a line for Claude. The same rule for other devices as ticking.
+fn ask(shared: &Shared, req: &mut Request) -> Result<(), (u16, String)> {
+    let cfg = shared.cfg.read().unwrap().clone();
+    if !from_page(req) {
+        return Err((403, "not sent by the Atlas page".into()));
+    }
+    if !is_here(req) && !settings::has_key(&cfg) {
+        return Err((403, "to write from this device, first set a phone password in the settings on the computer".into()));
+    }
+    let v: Value = serde_json::from_str(&body_of(req)?).unwrap_or_default();
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::claude::ask(&cfg, v["text"].as_str().unwrap_or(""), now())?;
+    shared.rebuild();
+    Ok(())
+}
+
 /// With a password set, other devices need it once (the sign-in page, or `/?key=…`), then a
 /// cookie remembers. This computer needs none, unless the request was passed on by a proxy.
 fn access(shared: &Shared, req: &Request, given: Option<&str>) -> Access {
@@ -561,7 +599,7 @@ fn handle(shared: &Arc<Shared>, mut req: Request) {
     }
     let (path, q) = query(req.url());
     let post = *req.method() == tiny_http::Method::Post;
-    if !(post && ["/login", "/api/tick", "/api/settings"].contains(&path.as_str())) && *req.method() != tiny_http::Method::Get {
+    if !(post && ["/login", "/api/tick", "/api/ask", "/api/settings"].contains(&path.as_str())) && *req.method() != tiny_http::Method::Get {
         return send(req, 405, "text/plain", b"not possible here".to_vec(), &[]);
     }
     let given = if post && path == "/login" {
@@ -586,7 +624,11 @@ fn handle(shared: &Arc<Shared>, mut req: Request) {
         }
     }
     if post {
-        let done = if path == "/api/tick" { tick(shared, &mut req).map(|()| json!({ "ok": true })) } else { change_settings(shared, &mut req) };
+        let done = match path.as_str() {
+            "/api/tick" => tick(shared, &mut req).map(|()| json!({ "ok": true })),
+            "/api/ask" => ask(shared, &mut req).map(|()| json!({ "ok": true })),
+            _ => change_settings(shared, &mut req),
+        };
         return match done {
             Ok(v) => send_json(req, 200, &v),
             Err((code, why)) => send_json(req, code, &json!({ "error": why })),
@@ -619,6 +661,14 @@ fn handle(shared: &Arc<Shared>, mut req: Request) {
         "/api/history" => {
             let body = shared.state.lock().unwrap().history.clone();
             send(req, 200, "application/json; charset=utf-8", body.to_vec(), &[]);
+        }
+        "/api/days" => {
+            let body = shared.state.lock().unwrap().days.clone();
+            send(req, 200, "application/json; charset=utf-8", body.to_vec(), &[]);
+        }
+        "/api/search" => {
+            let q = q.get("q").map(String::as_str).unwrap_or("");
+            send_json(req, 200, &json!({ "notes": model::search_notes(&shared.vault(), q) }))
         }
         "/api/note" => {
             let rel = q.get("path").cloned().unwrap_or_default();

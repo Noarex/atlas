@@ -64,14 +64,18 @@ pub fn view(cfg: &Value, port: u16, here: bool) -> Value {
         "host": h, "url": format!("http://{h}:{port}"), "on": on.contains(h),
         "vpn": ip_of(h).is_some_and(|ip| is_vpn(&ip)),
     })).collect();
-    json!({ "here": true, "edit": crate::model::editable(cfg), "key": has_key(cfg), "addresses": addresses })
+    json!({ "here": true, "edit": crate::model::editable(cfg), "key": has_key(cfg), "claude": crate::claude::on(cfg), "addresses": addresses })
 }
 
-/// Apply `{edit?: bool, key?: "…" ("" removes it), host?: {address, on}}` to the config file and
+/// Apply `{claude: bool}`, or `{edit?: bool, key?: "…" ("" removes it), host?: {address, on}}` to the config file and
 /// return the config as it is now.
 pub fn change(path: &Path, want: &Value) -> Result<Value, (u16, String)> {
     let no = |why: &str| Err((400, why.to_string()));
     let cfg = config::load(path).map_err(|e| (409, format!("the config has a mistake, fix it first: {e}")))?;
+    if let Some(v) = want.get("claude") {
+        let Some(on) = v.as_bool() else { return no("claude must be true or false") };
+        return switch_claude(path, &cfg, on).map_err(|e| (500, format!("not saved: {e}")));
+    }
     let mut set: Vec<(&str, Toml)> = vec![];
     let (mut key, mut open) = (has_key(&cfg), hosts(&cfg));
 
@@ -115,6 +119,20 @@ pub fn change(path: &Path, want: &Value) -> Result<Value, (u16, String)> {
     let secret = s(&toml::from_str::<Value>(&new).map_err(|e| failed(e.to_string()))?["server"], "key").is_some_and(|k| !k.is_empty());
     crate::files::replace(path, &new, secret).map_err(|e| failed(e.to_string()))?;
     config::load(path).map_err(failed)
+}
+
+/// The map file is written first and the old config kept beside it when the map moves out, so no
+/// step in between can lose a goal.
+fn switch_claude(path: &Path, cfg: &Value, on: bool) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (new, map) = crate::claude::switched(&text, cfg, on)?;
+    let secret = has_key(cfg);
+    if let Some((file, map)) = map {
+        crate::files::put(&path.with_extension("before-claude.toml"), &text, secret).map_err(|e| e.to_string())?;
+        crate::files::put(&file, &map, false).map_err(|e| e.to_string())?;
+    }
+    crate::files::replace(path, &new, secret).map_err(|e| e.to_string())?;
+    config::load(path)
 }
 
 /// `text` with these values under `[server]`; comments and order stay.

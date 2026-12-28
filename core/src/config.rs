@@ -39,7 +39,27 @@ pub fn expand(p: &str, base: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// What a map file in the notes folder may set. The rest (which folders are private, who may
+/// connect, the password) stays with this computer: notes are often synced and shared.
+pub const MAP_KEYS: &[&str] = &["title", "locale", "daily", "plan", "today", "road", "node"];
+
 pub fn load(path: &Path) -> Result<Value, String> {
+    let mut cfg = local(path)?;
+    add_map(&mut cfg)?;
+    Ok(cfg)
+}
+
+/// For the start of the server: with a broken map there is no last good one to keep, and a page
+/// that names the mistake is better than none.
+pub fn load_at_start(path: &Path) -> Result<Value, String> {
+    let mut cfg = local(path)?;
+    if let Err(e) = add_map(&mut cfg) {
+        cfg["map_error"] = Value::String(e);
+    }
+    Ok(cfg)
+}
+
+fn local(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let toml: toml::Value = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut cfg = serde_json::to_value(toml).map_err(|e| e.to_string())?;
@@ -50,6 +70,21 @@ pub fn load(path: &Path) -> Result<Value, String> {
         cfg["theme"]["follow"] = Value::String(expand(&f, &base));
     }
     Ok(cfg)
+}
+
+fn add_map(cfg: &mut Value) -> Result<(), String> {
+    if let Some(m) = cfg.get("map").and_then(Value::as_str).map(String::from) {
+        let file = PathBuf::from(expand(&m, Path::new(cfg["vault"].as_str().unwrap_or("."))));
+        cfg["map"] = Value::String(file.to_string_lossy().into_owned());
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read the map {}: {e}", file.display()))?;
+        let map: serde_json::Map<String, Value> = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let (known, other): (Vec<_>, Vec<_>) = map.into_iter().partition(|(k, _)| MAP_KEYS.contains(&k.as_str()));
+        known.into_iter().for_each(|(k, v)| cfg[k] = v);
+        if !other.is_empty() {
+            cfg["map_ignored"] = other.into_iter().map(|(k, _)| Value::String(k)).collect();
+        }
+    }
+    Ok(())
 }
 
 /// A short stable id of a config file (FNV-1a of its full path). `/api/ping`

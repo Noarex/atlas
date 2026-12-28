@@ -1,5 +1,6 @@
 //! Atlas: a live progress map built from a folder of markdown notes.
 
+pub mod claude;
 pub mod cli;
 pub mod config;
 pub mod dates;
@@ -21,6 +22,9 @@ pub fn snapshot(cfg: &Value, now: chrono::NaiveDateTime) -> Value {
     let mut data = model::build(cfg, now);
     data["theme"] = theme::load(cfg);
     data["pinned"] = Value::Bool(std::env::var_os("ATLAS_NOW").is_some());
+    if claude::on(cfg) {
+        data["claude"] = serde_json::json!({ "map": cfg["map"], "requests": claude::requests(cfg, &data), "asks": claude::asks(cfg) });
+    }
     data["version"] = Value::String(env!("CARGO_PKG_VERSION").into());
     data
 }

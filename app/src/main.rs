@@ -51,7 +51,7 @@ fn start(cfg_path: &Path) -> Start {
     if !cfg_path.exists() {
         return Start::NoConfig;
     }
-    let cfg = match config::load(cfg_path) {
+    let cfg = match config::load_at_start(cfg_path) {
         Ok(c) => c,
         Err(e) => return Start::Broken(e),
     };

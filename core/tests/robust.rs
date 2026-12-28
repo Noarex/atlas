@@ -355,3 +355,16 @@ fn misspelt_settings_inside_nodes_are_reported() {
     }
     assert!(!p.contains("\"file\""), "{p}");
 }
+
+#[test]
+fn search_reads_the_text_but_not_private_folders() {
+    let n = Notes::new("search");
+    n.put("Uni/Hours.md", "# x\n- the İstanbul exam is ON monday\n- exam\n- monday\n").put("Diary/a.md", "istanbul exam").put("Istanbul.md", "a city\n");
+    let find = |q: &str| model::search_notes(&n.vault(&["Diary"]), q);
+    let hits = find("istanbul");
+    assert_eq!(hits.iter().map(|h| h["path"].as_str().unwrap()).collect::<Vec<_>>(), ["Istanbul.md", "Uni/Hours.md"]);
+    let hits = find("monday ISTANBUL");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["lines"].as_array().unwrap().len(), 1, "{hits:?}");
+    assert!(find("exam nothing").is_empty() && find(" a ").is_empty());
+}

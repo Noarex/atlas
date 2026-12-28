@@ -23,11 +23,27 @@
 <footer id="status">
   <span id="sync" class="muted">loading…</span>
   <span class="spacer"></span>
-  <span class="muted keys"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> move · <kbd>⏎</kbd> open · <kbd>esc</kbd> back · <kbd>o</kbd> obsidian · <a data-cfg><kbd>c</kbd> settings</a></span>
+  <span class="muted keys"><kbd>/</kbd> search · <kbd>j</kbd><kbd>k</kbd> move · <kbd>⏎</kbd> open · <kbd>esc</kbd> back · <a data-help><kbd>?</kbd> keys</a> · <a data-cfg><kbd>c</kbd> settings</a></span>
 </footer>
 <section id="cfgpanel" class="panel" hidden></section>
+<form id="ask" class="overlay" hidden>
+  <input id="askline" placeholder="tell Claude: add my IELTS exam on 12 March, the book target is 40 now…" maxlength="500" autocomplete="off">
+  <div class="muted hint">⏎ send · esc close. Claude reads it at its next look and changes the map or the note.</div>
+  <div id="askerr" class="bad"></div><ul id="asked"></ul>
+</form>
+<section id="help" class="panel overlay" hidden><h2>keys</h2><dl>
+  <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>home, tree, road, progress</dd>
+  <dt><kbd>/</kbd></dt><dd>search goals and the text of the notes</dd>
+  <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>t</kbd></dt><dd>on home: day before, day after, today (swipe on a phone)</dd>
+  <dt><kbd>j</kbd> <kbd>k</kbd> <kbd>h</kbd> <kbd>l</kbd></dt><dd>in the tree: move, fold, unfold</dd>
+  <dt><kbd>⏎</kbd></dt><dd>the note behind the goal, and back</dd>
+  <dt><kbd>o</kbd></dt><dd>open that note in Obsidian</dd>
+  <dt><kbd>a</kbd></dt><dd>tell Claude something (Claude mode)</dd>
+  <dt><kbd>c</kbd></dt><dd>settings</dd>
+  <dt><kbd>esc</kbd></dt><dd>back, close</dd>
+</dl></section>
 <div id="search" hidden>
-  <input id="q" placeholder="jump to… (title, topic, note)" autocomplete="off" spellcheck="false">
+  <input id="q" placeholder="search goals and the text of your notes" autocomplete="off" spellcheck="false">
   <ul id="hits"></ul>
 </div>
 <script src="app.js"></script>
