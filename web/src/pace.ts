@@ -19,7 +19,7 @@ export function moved(h: History, id: string, today: string, now: number | null)
   return null;
 }
 
-/** The next milestone that names this goal: "Final GEO109E" for GEO109. */
+/** The next milestone that names this goal: "Final BIO201E" for BIO201. */
 export function deadline(n: Node, road: Milestone[]): Milestone | null {
   const t = norm(n.title);
   if (t.length < 4 || n.leaf) return null;
@@ -27,7 +27,7 @@ export function deadline(n: Node, road: Milestone[]): Milestone | null {
   return road.find(r => r.days >= 0 && at(r.label)) ?? null;
 }
 
-/** "Final GEO109E in 13d · 24% left: 1.8 a day (last week 0.9)" */
+/** "Final BIO201E in 13d · 24% left: 1.8 a day (last week 0.9)" */
 export function pace(n: Node, road: Milestone[], h: History, today: string): string {
   const m = deadline(n, road);
   if (!m || n.pct == null || n.pct >= 1) return "";

@@ -102,10 +102,10 @@ test("a week's movement and the pace to the deadline", () => {
   assert.equal(moved(h, "a", "2027-01-10", 0.6)!.toFixed(2), "0.20");   // no record exactly a week ago
   assert.equal(moved(h, "a", "2027-01-05", 0.6), null);
   assert.equal(moved(h, "b", "2027-01-08", 0.6), null);
-  const n = { id: "a", title: "GEO109", pct: 0.6 } as Node;
-  const road = [{ label: "Final GEO109E", days: -3 }, { label: "XGEO109", days: 1 }, { label: "Final GEO109E", days: 10 }] as Milestone[];
+  const n = { id: "a", title: "BIO201", pct: 0.6 } as Node;
+  const road = [{ label: "Final BIO201E", days: -3 }, { label: "XBIO201", days: 1 }, { label: "Final BIO201E", days: 10 }] as Milestone[];
   assert.equal(deadline(n, road)?.days, 10);
-  assert.equal(pace(n, road, h, "2027-01-08"), "Final GEO109E in 10d · 40% left: 4 a day (last week 2.9)");
+  assert.equal(pace(n, road, h, "2027-01-08"), "Final BIO201E in 10d · 40% left: 4 a day (last week 2.9)");
   assert.equal(pace({ ...n, pct: 1 }, road, h, "2027-01-08"), "");
   assert.equal(pace({ ...n, title: "GEO" }, road, h, "2027-01-08"), "");
 });
