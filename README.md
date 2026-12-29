@@ -1,10 +1,10 @@
 # Atlas
 
-A live progress map for a folder of markdown notes (an Obsidian vault, say).
+A live progress map for a folder of markdown notes (an Obsidian vault, say), **that Claude can keep up to date for you**.
 You keep writing notes the way you already do. Atlas reads them, live, and shows
 where you stand: your notes stay the only record of your data, and there is no account and no cloud.
 What you do keep is one config file that says where each number lives in your notes; when a note or
-heading it names is renamed, Atlas says so.
+heading it names is renamed, Atlas says so. With [Claude mode](#works-with-claude) on, Claude Code can look after that file too.
 
 ![Home](docs/screenshots/home.png)
 
@@ -15,14 +15,40 @@ heading it names is renamed, Atlas says so.
 - **Progress**: one card per measured thing. Open one to see how the number is calculated and how it
   moved over a day, week, month, year or all time.
 
-If something cannot be read it says `no data`, never `0`. A percent that leaves something out says so. There are no streak counters.
+If something cannot be read it says `no data`, never `0`. A percent that leaves something out says so.
 
-**Ticking.** Atlas only reads, until you switch on "tick tasks" in the settings (`c`). Then the boxes on
+## Works with Claude
+
+If you use [Claude Code](https://claude.com/claude-code) in your notes folder, you don't have to maintain the map by hand.
+Turn on "Claude keeps this map up to date" in the settings (`c`):
+
+- **The map moves into your notes** as `atlas.toml`, where Claude can edit it: a new course, goal, habit or exam date
+  can go on the map in the same session that writes it into your notes.
+- **Atlas says what it needs.** Broken references, and goals you keep writing about that nothing measures, are listed in
+  `.atlas/requests.md` for Claude to fix.
+- **Tell Claude from the map.** Press `a` and type "add my IELTS exam on 12 March". The line waits in `.atlas/asks.md`
+  until Claude has done it.
+- **A mistake in the map does not take Atlas down.** It names the mistake, also to Claude.
+
+![A line for Claude](docs/screenshots/ask.png)
+
+Then add this to the `CLAUDE.md` in your notes folder:
+
+> Atlas shows my goals from `atlas.toml`. When a course, habit, goal or fixed date is added, changes or ends, edit it in
+> the same change; then look at `.atlas/requests.md` and `.atlas/asks.md`.
+
+Atlas never starts Claude and sends nothing anywhere: Claude reads these files when you run it in the folder, or
+on a schedule you set up (`claude -p`). It is off by default, and Atlas works fully without it.
+More in [docs/config.md](docs/config.md#claude-kept-up-to-date-by-claude).
+
+![Settings](docs/screenshots/settings.png)
+
+## Ticking
+
+Atlas does not change your notes, until you switch on "tick tasks" in the settings (`c`). Then the boxes on
 Home and in open notes can be clicked, also from your phone. It writes the mark into your note and nothing else:
 `[ ]` ↔ `[x]` on a task line, or a `✓` in front of an item in your plan table. If the note has changed
 since you saw it, Atlas refuses and shows you the new version.
-
-![Settings](docs/screenshots/settings.png)
 
 | Tree | Road | Progress |
 |---|---|---|
@@ -133,6 +159,7 @@ core/   Rust. Reads notes, builds one JSON snapshot, serves it.
   model.rs    config -> today, plan, log, the road; model/ has the notes folder, metrics and tree
   server.rs   tiny HTTP server, file watcher, long-poll /api/data
   tick.rs     the only code that writes into a note
+  claude.rs   Claude mode: the map in the notes folder, requests.md and asks.md
   settings.rs what the settings panel can change in the config
   init.rs     starter config for a notes folder
   theme.rs    gruvbox / slate / nord

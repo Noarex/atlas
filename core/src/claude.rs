@@ -167,7 +167,7 @@ mod tests {
         std::fs::write(dir.join("atlas.toml"), "vault = \"notes\"\nmap = \"m.toml\"\n").unwrap();
         std::fs::write(dir.join("notes/m.toml"), "title = ").unwrap();
         let cfg = config::load_at_start(&dir.join("atlas.toml")).unwrap();
-        assert!(cfg["map"].as_str().unwrap().ends_with("notes/m.toml"));
+        assert!(Path::new(cfg["map"].as_str().unwrap()).ends_with("notes/m.toml"));
         let p = crate::snapshot(&cfg, crate::now())["problems"].to_string();
         assert!(p.contains("the map is not in use"), "{p}");
     }
