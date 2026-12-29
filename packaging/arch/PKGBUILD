@@ -1,6 +1,6 @@
 # Build and install on Arch Linux:  makepkg -si
 pkgname=atlas-notes
-pkgver=0.6.2
+pkgver=0.7.0
 pkgrel=1
 pkgdesc="A live progress map for a folder of markdown notes (Obsidian vaults too)"
 arch=('x86_64' 'aarch64')
@@ -9,7 +9,7 @@ license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3')
 makedepends=('cargo' 'npm')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('05198499f3a9b5649ceda5c446197b94d20a0fe08cccd9c4052ad3f513bda6fb')
+sha256sums=('a30e918a719103f9882f94d80e2f8be9def2e787d5451153a9618bb43bb99639')
 
 build() {
   cd "atlas-$pkgver"
